@@ -21,6 +21,14 @@ No backend server, no database, and no Client Secret required — authentication
   - **Export** playlists locally to CSV or JSON
 - **Interactive Preview Mode**: explore every playlist management feature with sample data before connecting a Spotify Client ID
 
+## Workspace Layout
+
+This repository is a **pnpm workspace**:
+
+- `apps/web` (`@seiri/web`) — React + Vite + Tailwind frontend (bound to `https://127.0.0.1:5173`, proxies `/api` to `apps/api`)
+- `apps/api` (`@seiri/api`) — Minimal TypeScript Node.js backend (`http://127.0.0.1:3001`, exposes `GET /api/health`)
+- `packages/shared` (`@seiri/shared`) — Shared Spotify/playlist domain types, `SpotifyApiError`, and API response types
+
 ## Quick Start
 
 ### 1. Configure a Spotify App (30 seconds)
@@ -34,10 +42,15 @@ No backend server, no database, and no Client Secret required — authentication
    > **Important:** Spotify prohibits `localhost` in OAuth redirect URIs. Always use the IPv4 loopback literal `127.0.0.1`.
 4. Copy your **Client ID** from the app settings.
 
-*(Optional)* Save it in `.env.local` (or just paste it directly into the app UI):
+*(Optional)* Save it in `apps/web/.env` (or just paste it directly into the app UI):
 ```bash
-cp .env.example .env.local
+cp apps/web/.env.example apps/web/.env
 # Set VITE_SPOTIFY_CLIENT_ID=<your-32-char-client-id>
+```
+
+*(Optional)* Configure backend environment overrides in `apps/api/.env`:
+```bash
+cp apps/api/.env.example apps/api/.env
 ```
 
 ### 2. Run Locally
@@ -47,11 +60,13 @@ pnpm install
 pnpm dev
 ```
 
-Open **https://127.0.0.1:5173** in your browser (accept the auto-generated local self-signed TLS certificate once in your browser), paste your Client ID (if not set in `.env.local`), and click **Connect with Spotify**.
+Open **https://127.0.0.1:5173** in your browser (accept the auto-generated local self-signed TLS certificate once in your browser), paste your Client ID (if not set in `apps/web/.env`), and click **Connect with Spotify**.
 
 ### Scripts
 
-- `pnpm dev` — Start Vite dev server bound strictly to `127.0.0.1:5173`
-- `pnpm test` — Run Vitest unit & SDK integration tests
-- `pnpm typecheck` — Run TypeScript type checking
-- `pnpm build` — Type-check and build production bundle
+- `pnpm dev` — Build `@seiri/shared` and start all workspace packages in watch/dev mode (`apps/web`, `apps/api`, `packages/shared`)
+- `pnpm dev:web` — Start only the Vite frontend dev server (`https://127.0.0.1:5173`)
+- `pnpm dev:api` — Start only the TypeScript API server (`http://127.0.0.1:3001`)
+- `pnpm test` — Run Vitest suites across all workspace packages
+- `pnpm typecheck` — Run TypeScript type checking across all workspace packages
+- `pnpm build` — Build all workspace packages in topological order (`@seiri/shared` → `@seiri/web`, `@seiri/api`)

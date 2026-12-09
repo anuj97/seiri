@@ -39,6 +39,7 @@ function ensureLocalHttpsCert(): { key: Buffer; cert: Buffer } {
 }
 
 const httpsConfig = ensureLocalHttpsCert();
+const apiOrigin = process.env.VITE_API_ORIGIN ?? 'http://127.0.0.1:3001';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -47,6 +48,12 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     https: httpsConfig,
+    proxy: {
+      '/api': {
+        target: apiOrigin,
+        changeOrigin: true,
+      },
+    },
   },
   preview: {
     host: '127.0.0.1',
