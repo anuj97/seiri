@@ -1,27 +1,89 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
-import type { ApiErrorResponse, HealthResponse } from '@seiri/shared';
+import path from 'node:path';
+import type {
+  CanonicalTrackInput,
+  CreateLocalPlaylistInput,
+  HealthResponse,
+  RemoteSpotifyTrackSnapshot,
+  UpdateLocalPlaylistInput,
+  YouTubePrivacyStatus,
+} from '@seiri/shared';
+import {
+  HttpError,
+  readJsonBody,
+  sendError,
+  sendJson,
+  sendRedirect,
+} from './httpUtils.ts';
+import { LocalLibraryStore } from './store/localStore.ts';
+import { QuotaLedger } from './store/quotaLedger.ts';
+import {
+  loadYouTubeAuthConfig,
+  YouTubeAuthError,
+  YouTubeAuthManager,
+} from './youtube/youtubeAuth.ts';
+import {
+  OfficialYouTubeClient,
+  YouTubeQuotaExceededError,
+  type YouTubeApiGateway,
+} from './youtube/youtubeClient.ts';
+import { OfficialYouTubeMatcher } from './sync/officialYouTubeMatcher.ts';
+import { SyncCoordinator } from './sync/syncCoordinator.ts';
 
 export interface ApiServerOptions {
   webOrigin?: string;
+  dataDir?: string;
+  youtubeAuth?: YouTubeAuthManager;
+  youtubeClient?: YouTubeApiGateway;
+  quotaLedger?: QuotaLedger;
+  youtubeRetryDelaysMs?: number[];
 }
 
-function sendJson<T>(res: ServerResponse, statusCode: number, payload: T): void {
-  const body = JSON.stringify(payload);
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(body),
-  });
-  res.end(body);
+function matchPath(
+  pathname: string,
+  pattern: RegExp,
+): RegExpMatchArray | null {
+  return pathname.match(pattern);
 }
 
 export function createApiServer(options: ApiServerOptions = {}): http.Server {
   const webOrigin =
     options.webOrigin ?? process.env.WEB_ORIGIN ?? 'https://127.0.0.1:5173';
+  const envDataDir = process.env.SEIRI_DATA_DIR?.trim();
+  const dataDir =
+    options.dataDir ||
+    envDataDir ||
+    path.resolve(import.meta.dirname, '..', '.data');
 
-  return http.createServer((req: IncomingMessage, res: ServerResponse) => {
+  const store = new LocalLibraryStore(dataDir);
+  const quota = options.quotaLedger ?? new QuotaLedger(dataDir);
+  const youtubeAuth =
+    options.youtubeAuth ??
+    new YouTubeAuthManager(loadYouTubeAuthConfig(webOrigin), store, quota);
+  const youtubeClient =
+    options.youtubeClient ?? new OfficialYouTubeClient(youtubeAuth, quota);
+  const matcher = new OfficialYouTubeMatcher(store, youtubeClient, quota);
+  const syncCoordinator = new SyncCoordinator(
+    store,
+    youtubeClient,
+    matcher,
+    quota,
+    options.youtubeRetryDelaysMs,
+  );
+
+  async function handleRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
     res.setHeader('Access-Control-Allow-Origin', webOrigin);
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader(
+      'Access-Control-Allow-Methods',
+      'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    );
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization',
+    );
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -29,9 +91,12 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       return;
     }
 
+    const method = (req.method ?? 'GET').toUpperCase();
     const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const pathname = requestUrl.pathname;
 
-    if (req.method === 'GET' && requestUrl.pathname === '/api/health') {
+    // ---- Health ----
+    if (method === 'GET' && pathname === '/api/health') {
       const health: HealthResponse = {
         status: 'ok',
         service: '@seiri/api',
@@ -41,9 +106,552 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       return;
     }
 
-    const notFound: ApiErrorResponse = {
-      error: `Route not found: ${req.method ?? 'UNKNOWN'} ${requestUrl.pathname}`,
-    };
-    sendJson(res, 404, notFound);
+    // ---- Local Canonical Library Routes ----
+    if (method === 'GET' && pathname === '/api/library/playlists') {
+      sendJson(res, 200, { playlists: store.listPlaylists() });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/library/playlists') {
+      const body = await readJsonBody<CreateLocalPlaylistInput>(req);
+      if (!body.name || !body.name.trim()) {
+        throw new HttpError(400, 'Playlist name is required.');
+      }
+      const created = store.createPlaylist(body);
+      sendJson(res, 201, {
+        playlist: store.hydratePlaylist(created.id),
+        summary: store.toSummary(created),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/library/import/spotify') {
+      const body = await readJsonBody<{
+        spotifyPlaylistId: string;
+        uri: string;
+        name: string;
+        description: string;
+        isPublic: boolean;
+        canEdit: boolean;
+        snapshotId: string;
+        coverImageUrl: string | null;
+        externalUrl: string;
+        tracks: RemoteSpotifyTrackSnapshot[];
+        linkToLocalPlaylistId?: string;
+      }>(req);
+      if (!body.spotifyPlaylistId || !body.name) {
+        throw new HttpError(400, 'spotifyPlaylistId and name are required.');
+      }
+      const playlist = syncCoordinator.importSpotifyPlaylist(body);
+      sendJson(res, 201, {
+        playlist,
+        summary: store.toSummary(store.getPlaylist(playlist.id)!),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/library/import/youtube') {
+      const body = await readJsonBody<{
+        youtubePlaylistId: string;
+        linkToLocalPlaylistId?: string;
+      }>(req);
+      if (!body.youtubePlaylistId) {
+        throw new HttpError(400, 'youtubePlaylistId is required.');
+      }
+      const result = await syncCoordinator.importYouTubePlaylist(body);
+      sendJson(res, 201, {
+        playlist: result.playlist,
+        summary: store.toSummary(store.getPlaylist(result.playlist.id)!),
+        crossLinkedCount: result.crossLinkedCount,
+      });
+      return;
+    }
+
+    // Pin manual YouTube URL/ID or Spotify binding on a canonical track
+    if (method === 'POST' && pathname === '/api/library/tracks/pin-youtube') {
+      const body = await readJsonBody<{
+        trackId: string;
+        urlOrVideoId: string;
+      }>(req);
+      if (!body.trackId || !body.urlOrVideoId) {
+        throw new HttpError(400, 'trackId and urlOrVideoId are required.');
+      }
+      const track = await matcher.pinManualYouTubeVideo(
+        body.trackId,
+        body.urlOrVideoId,
+      );
+      sendJson(res, 200, { track });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/library/tracks/pin-spotify') {
+      const body = await readJsonBody<{
+        trackId: string;
+        uri: string;
+        id: string;
+        externalUrl?: string | null;
+        isrc?: string | null;
+        album?: string;
+        artworkUrl?: string | null;
+        durationMs?: number;
+        artists?: string[];
+        title?: string;
+      }>(req);
+      if (!body.trackId || !body.uri) {
+        throw new HttpError(400, 'trackId and uri are required.');
+      }
+      const track = store.bindSpotifyToTrack(
+        body.trackId,
+        {
+          uri: body.uri,
+          id: body.id || body.uri.split(':')[2] || body.uri,
+          externalUrl: body.externalUrl ?? null,
+          matchedBy: 'manual',
+          confidence: 1,
+        },
+        {
+          isrc: body.isrc,
+          album: body.album,
+          artworkUrl: body.artworkUrl,
+          durationMs: body.durationMs,
+          artists: body.artists,
+          title: body.title,
+        },
+      );
+      if (!track) throw new HttpError(404, 'Track not found.');
+      sendJson(res, 200, { track });
+      return;
+    }
+
+    // Single Local Playlist CRUD
+    const singlePlaylistMatch = matchPath(
+      pathname,
+      /^\/api\/library\/playlists\/([^/]+)$/,
+    );
+    if (singlePlaylistMatch) {
+      const playlistId = decodeURIComponent(singlePlaylistMatch[1]);
+
+      if (method === 'GET') {
+        const hydrated = store.hydratePlaylist(playlistId);
+        if (!hydrated) throw new HttpError(404, 'Local playlist not found.');
+        sendJson(res, 200, {
+          playlist: hydrated,
+          summary: store.toSummary(store.getPlaylist(playlistId)!),
+        });
+        return;
+      }
+
+      if (method === 'PATCH') {
+        const body = await readJsonBody<UpdateLocalPlaylistInput>(req);
+        const updated = store.updatePlaylist(playlistId, body);
+        if (!updated) throw new HttpError(404, 'Local playlist not found.');
+        sendJson(res, 200, {
+          playlist: store.hydratePlaylist(playlistId),
+          summary: store.toSummary(updated),
+        });
+        return;
+      }
+
+      if (method === 'DELETE') {
+        const deleted = store.deletePlaylist(playlistId);
+        if (!deleted) throw new HttpError(404, 'Local playlist not found.');
+        sendJson(res, 200, { deleted: true });
+        return;
+      }
+    }
+
+    // Local Playlist Items
+    const playlistItemsMatch = matchPath(
+      pathname,
+      /^\/api\/library\/playlists\/([^/]+)\/items$/,
+    );
+    if (playlistItemsMatch) {
+      const playlistId = decodeURIComponent(playlistItemsMatch[1]);
+
+      if (method === 'POST') {
+        const body = await readJsonBody<{
+          tracks?: CanonicalTrackInput[];
+          trackIds?: string[];
+          position?: number;
+        }>(req);
+
+        const hydrated =
+          body.trackIds && body.trackIds.length > 0
+            ? store.addTrackIdsToPlaylist(
+                playlistId,
+                body.trackIds,
+                body.position,
+              )
+            : store.addTracksToPlaylist(
+                playlistId,
+                body.tracks ?? [],
+                body.position,
+              );
+
+        if (!hydrated) throw new HttpError(404, 'Local playlist not found.');
+        sendJson(res, 200, {
+          playlist: hydrated,
+          summary: store.toSummary(store.getPlaylist(playlistId)!),
+        });
+        return;
+      }
+
+      if (method === 'DELETE') {
+        const body = await readJsonBody<{ entryIds: string[] }>(req);
+        const hydrated = store.removeEntriesFromPlaylist(
+          playlistId,
+          body.entryIds ?? [],
+        );
+        if (!hydrated) throw new HttpError(404, 'Local playlist not found.');
+        sendJson(res, 200, {
+          playlist: hydrated,
+          summary: store.toSummary(store.getPlaylist(playlistId)!),
+        });
+        return;
+      }
+    }
+
+    const playlistReorderMatch = matchPath(
+      pathname,
+      /^\/api\/library\/playlists\/([^/]+)\/reorder$/,
+    );
+    if (playlistReorderMatch && method === 'POST') {
+      const playlistId = decodeURIComponent(playlistReorderMatch[1]);
+      const body = await readJsonBody<{ fromIndex: number; toIndex: number }>(
+        req,
+      );
+      const hydrated = store.reorderPlaylistItem(
+        playlistId,
+        body.fromIndex,
+        body.toIndex,
+      );
+      if (!hydrated) throw new HttpError(404, 'Local playlist not found.');
+      sendJson(res, 200, {
+        playlist: hydrated,
+        summary: store.toSummary(store.getPlaylist(playlistId)!),
+      });
+      return;
+    }
+
+    const playlistOrderMatch = matchPath(
+      pathname,
+      /^\/api\/library\/playlists\/([^/]+)\/order$/,
+    );
+    if (playlistOrderMatch && method === 'PUT') {
+      const playlistId = decodeURIComponent(playlistOrderMatch[1]);
+      const body = await readJsonBody<{ orderedEntryIds: string[] }>(req);
+      const hydrated = store.replacePlaylistEntryOrder(
+        playlistId,
+        body.orderedEntryIds ?? [],
+      );
+      if (!hydrated) throw new HttpError(404, 'Local playlist not found.');
+      sendJson(res, 200, {
+        playlist: hydrated,
+        summary: store.toSummary(store.getPlaylist(playlistId)!),
+      });
+      return;
+    }
+
+    const playlistCloneMatch = matchPath(
+      pathname,
+      /^\/api\/library\/playlists\/([^/]+)\/clone$/,
+    );
+    if (playlistCloneMatch && method === 'POST') {
+      const playlistId = decodeURIComponent(playlistCloneMatch[1]);
+      const body = await readJsonBody<{ name?: string }>(req);
+      const hydrated = store.clonePlaylist(playlistId, body.name);
+      if (!hydrated) throw new HttpError(404, 'Local playlist not found.');
+      sendJson(res, 201, {
+        playlist: hydrated,
+        summary: store.toSummary(store.getPlaylist(hydrated.id)!),
+      });
+      return;
+    }
+
+    const unlinkMatch = matchPath(
+      pathname,
+      /^\/api\/library\/playlists\/([^/]+)\/links\/(spotify|youtube)$/,
+    );
+    if (unlinkMatch && method === 'DELETE') {
+      const playlistId = decodeURIComponent(unlinkMatch[1]);
+      const provider = unlinkMatch[2] as 'spotify' | 'youtube';
+      const updated =
+        provider === 'spotify'
+          ? store.setSpotifyLink(playlistId, undefined)
+          : store.setYouTubeLink(playlistId, undefined);
+      if (!updated) throw new HttpError(404, 'Local playlist not found.');
+      store.clearCheckpoint(playlistId, provider);
+      sendJson(res, 200, {
+        playlist: store.hydratePlaylist(playlistId),
+        summary: store.toSummary(updated),
+      });
+      return;
+    }
+
+    // ---- Official Google OAuth & YouTube Data API v3 Routes ----
+    if (method === 'GET' && pathname === '/api/youtube/auth/status') {
+      sendJson(res, 200, youtubeAuth.getStatus());
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/youtube/auth/url') {
+      const { url } = youtubeAuth.generateAuthUrl();
+      sendJson(res, 200, { url });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/youtube/auth/callback') {
+      const errorParam = requestUrl.searchParams.get('error');
+      const baseRedirect = webOrigin.replace(/\/$/, '');
+      if (errorParam) {
+        sendRedirect(
+          res,
+          `${baseRedirect}/?yt_error=${encodeURIComponent(errorParam)}`,
+        );
+        return;
+      }
+
+      const code = requestUrl.searchParams.get('code') ?? '';
+      const state = requestUrl.searchParams.get('state') ?? '';
+      try {
+        await youtubeAuth.handleCallback(code, state);
+        sendRedirect(res, `${baseRedirect}/?yt_connected=1`);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'YouTube OAuth callback failed.';
+        sendRedirect(
+          res,
+          `${baseRedirect}/?yt_error=${encodeURIComponent(message)}`,
+        );
+      }
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/youtube/auth/disconnect') {
+      youtubeAuth.disconnect();
+      sendJson(res, 200, { disconnected: true });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/youtube/playlists') {
+      const playlists = await youtubeClient.listMyPlaylists();
+      sendJson(res, 200, { playlists, quotaStatus: quota.getStatus() });
+      return;
+    }
+
+    const ytItemsMatch = matchPath(
+      pathname,
+      /^\/api\/youtube\/playlists\/([^/]+)\/items$/,
+    );
+    if (ytItemsMatch && method === 'GET') {
+      const ytPlaylistId = decodeURIComponent(ytItemsMatch[1]);
+      const items = await youtubeClient.getPlaylistItemsWithMetadata(
+        ytPlaylistId,
+      );
+      sendJson(res, 200, { items, quotaStatus: quota.getStatus() });
+      return;
+    }
+
+    // ---- Sync & Quota Routes ----
+    if (method === 'GET' && pathname === '/api/sync/quota') {
+      sendJson(res, 200, quota.getStatus());
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/youtube/plan') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        direction: 'push' | 'pull';
+        targetYouTubePlaylistId?: string;
+        createNewPlaylist?: boolean;
+        resolveMissingViaSearch?: boolean;
+        rematchNonAudioTracks?: boolean;
+        syncOrderOptIn?: boolean;
+      }>(req);
+      if (!body.localPlaylistId || !body.direction) {
+        throw new HttpError(400, 'localPlaylistId and direction are required.');
+      }
+      const plan = await syncCoordinator.planYouTubeSync(body);
+      sendJson(res, 200, plan);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/youtube/pull') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        youtubePlaylistId: string;
+        addVideoIds: string[];
+        removeEntryIds: string[];
+      }>(req);
+      if (!body.localPlaylistId || !body.youtubePlaylistId) {
+        throw new HttpError(
+          400,
+          'localPlaylistId and youtubePlaylistId are required.',
+        );
+      }
+      const playlist = await syncCoordinator.applyYouTubePull({
+        localPlaylistId: body.localPlaylistId,
+        youtubePlaylistId: body.youtubePlaylistId,
+        addVideoIds: body.addVideoIds ?? [],
+        removeEntryIds: body.removeEntryIds ?? [],
+      });
+      sendJson(res, 200, {
+        playlist,
+        summary: store.toSummary(store.getPlaylist(playlist.id)!),
+        quotaStatus: quota.getStatus(),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/youtube/push') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        targetYouTubePlaylistId?: string;
+        createNewPlaylist?: boolean;
+        privacyStatus?: YouTubePrivacyStatus;
+        removeMissingRemote?: boolean;
+        syncOrder?: boolean;
+        approvedMatches?: Record<string, string>;
+        resumeCheckpoint?: boolean;
+      }>(req);
+      if (!body.localPlaylistId) {
+        throw new HttpError(400, 'localPlaylistId is required.');
+      }
+      const started = syncCoordinator.startYouTubePush(body);
+      sendJson(res, 202, started);
+      return;
+    }
+
+    const jobEventsMatch = matchPath(
+      pathname,
+      /^\/api\/sync\/jobs\/([^/]+)\/events$/,
+    );
+    if (jobEventsMatch && method === 'GET') {
+      const jobId = decodeURIComponent(jobEventsMatch[1]);
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      });
+
+      const writeEvent = (event: unknown) => {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      };
+
+      const { history, unsubscribe } = syncCoordinator.subscribeJob(
+        jobId,
+        (event) => {
+          writeEvent(event);
+          if (event.status !== 'running') {
+            res.end();
+          }
+        },
+      );
+
+      for (const pastEvent of history) {
+        writeEvent(pastEvent);
+      }
+      const last = history[history.length - 1];
+      if (last && last.status !== 'running') {
+        res.end();
+        return;
+      }
+
+      req.on('close', () => {
+        unsubscribe();
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/spotify/plan') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        direction: 'push' | 'pull';
+        spotifyPlaylistId: string | null;
+        spotifyPlaylistName: string | null;
+        remoteTracks: RemoteSpotifyTrackSnapshot[];
+      }>(req);
+      if (!body.localPlaylistId || !body.direction) {
+        throw new HttpError(400, 'localPlaylistId and direction are required.');
+      }
+      const plan = syncCoordinator.planSpotifySync({
+        ...body,
+        remoteTracks: body.remoteTracks ?? [],
+      });
+      sendJson(res, 200, plan);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/spotify/commit-pull') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        spotifyPlaylistId: string;
+        spotifyUri: string;
+        spotifyName: string;
+        externalUrl: string;
+        canEdit: boolean;
+        snapshotId: string;
+        addTracks: RemoteSpotifyTrackSnapshot[];
+        removeEntryIds: string[];
+        allRemoteTrackUris: string[];
+      }>(req);
+      const playlist = syncCoordinator.commitSpotifyPull(body);
+      sendJson(res, 200, {
+        playlist,
+        summary: store.toSummary(store.getPlaylist(playlist.id)!),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/spotify/commit-push') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        spotifyPlaylistId: string;
+        spotifyUri: string;
+        spotifyName: string;
+        externalUrl: string;
+        canEdit: boolean;
+        snapshotId: string;
+        pushedTrackUris: string[];
+      }>(req);
+      const playlist = syncCoordinator.commitSpotifyPush(body);
+      sendJson(res, 200, {
+        playlist,
+        summary: store.toSummary(store.getPlaylist(playlist.id)!),
+      });
+      return;
+    }
+
+    sendError(res, 404, `Route not found: ${method} ${pathname}`);
+  }
+
+  return http.createServer((req, res) => {
+    void handleRequest(req, res).catch((err: unknown) => {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      if (err instanceof HttpError) {
+        sendError(res, err.statusCode, err.message);
+        return;
+      }
+      if (err instanceof YouTubeAuthError) {
+        const status =
+          err.code === 'NOT_CONFIGURED'
+            ? 503
+            : err.code === 'INVALID_STATE'
+              ? 400
+              : 401;
+        sendError(res, status, err.message);
+        return;
+      }
+      if (err instanceof YouTubeQuotaExceededError) {
+        sendError(res, 429, err.message);
+        return;
+      }
+      const message =
+        err instanceof Error ? err.message : 'Internal server error.';
+      sendError(res, 500, message);
+    });
   });
 }

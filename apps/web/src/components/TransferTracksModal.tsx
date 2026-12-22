@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRightLeft, Copy, Music2, X } from 'lucide-react';
-import type { PlaylistSummary } from '../types/playlist';
+import type { LocalPlaylistSummary } from '../types/playlist';
 
 interface TransferTracksModalProps {
   open: boolean;
-  sourcePlaylist: PlaylistSummary;
-  allPlaylists: PlaylistSummary[];
+  sourcePlaylistId: string;
+  sourcePlaylistName: string;
+  allPlaylists: LocalPlaylistSummary[];
   selectedCount: number;
   isProcessing: boolean;
   onClose: () => void;
@@ -14,7 +15,8 @@ interface TransferTracksModalProps {
 
 export function TransferTracksModal({
   open,
-  sourcePlaylist,
+  sourcePlaylistId,
+  sourcePlaylistName,
   allPlaylists,
   selectedCount,
   isProcessing,
@@ -22,11 +24,8 @@ export function TransferTracksModal({
   onConfirm,
 }: TransferTracksModalProps) {
   const destinations = useMemo(
-    () =>
-      allPlaylists.filter(
-        (pl) => pl.canEdit && pl.id !== sourcePlaylist.id,
-      ),
-    [allPlaylists, sourcePlaylist.id],
+    () => allPlaylists.filter((pl) => pl.id !== sourcePlaylistId),
+    [allPlaylists, sourcePlaylistId],
   );
 
   const [targetId, setTargetId] = useState('');
@@ -40,11 +39,9 @@ export function TransferTracksModal({
 
   if (!open) return null;
 
-  const canMove = sourcePlaylist.canEdit;
-
   const handleConfirm = async () => {
     if (!targetId || isProcessing) return;
-    await onConfirm(targetId, canMove && moveTracks);
+    await onConfirm(targetId, moveTracks);
     onClose();
   };
 
@@ -59,11 +56,11 @@ export function TransferTracksModal({
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
           <div>
             <h2 className="text-base font-semibold text-white">
-              Copy or Move Tracks
+              Copy or Move Local Tracks
             </h2>
             <p className="text-xs text-zinc-400 mt-0.5 tabular-nums">
               {selectedCount} {selectedCount === 1 ? 'track' : 'tracks'} from{' '}
-              <span className="text-zinc-200">{sourcePlaylist.name}</span>
+              <span className="text-zinc-200">{sourcePlaylistName}</span>
             </p>
           </div>
           <button
@@ -77,12 +74,11 @@ export function TransferTracksModal({
         </div>
 
         <div className="p-5 space-y-4">
-          {/* Action toggle */}
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => setMoveTracks(false)}
-              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-xs font-medium cursor-pointer ${
                 !moveTracks
                   ? 'bg-white/12 border-white/25 text-white'
                   : 'bg-[#0b0d10] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
@@ -93,10 +89,9 @@ export function TransferTracksModal({
             </button>
             <button
               type="button"
-              disabled={!canMove}
               onClick={() => setMoveTracks(true)}
-              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                moveTracks && canMove
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-xs font-medium cursor-pointer ${
+                moveTracks
                   ? 'bg-white/12 border-white/25 text-white'
                   : 'bg-[#0b0d10] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
               }`}
@@ -106,15 +101,13 @@ export function TransferTracksModal({
             </button>
           </div>
 
-          {/* Destination picker */}
           <div>
             <p className="text-xs font-medium text-zinc-300 mb-2">
-              Destination playlist
+              Destination local playlist
             </p>
             {destinations.length === 0 ? (
               <p className="text-xs text-zinc-500 p-4 rounded-xl bg-[#0b0d10] border border-white/[0.07] text-center">
-                No other editable playlists available. Create another playlist
-                first.
+                No other local playlists yet. Create another playlist first.
               </p>
             ) : (
               <div className="max-h-56 overflow-y-auto space-y-1 pr-1">
@@ -125,15 +118,15 @@ export function TransferTracksModal({
                       key={pl.id}
                       type="button"
                       onClick={() => setTargetId(pl.id)}
-                      className={`w-full flex items-center gap-3 p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                      className={`w-full flex items-center gap-3 p-2.5 rounded-xl border text-left cursor-pointer ${
                         selected
                           ? 'bg-[#1ed760]/12 border-[#1ed760]/40 text-white'
                           : 'bg-[#0b0d10] border-white/[0.06] hover:bg-white/[0.04] text-zinc-300'
                       }`}
                     >
-                      {pl.images[0]?.url ? (
+                      {pl.coverImageUrl ? (
                         <img
-                          src={pl.images[0].url}
+                          src={pl.coverImageUrl}
                           alt=""
                           className="w-9 h-9 rounded-md object-cover shrink-0"
                         />
@@ -169,13 +162,13 @@ export function TransferTracksModal({
               type="button"
               disabled={!targetId || isProcessing}
               onClick={handleConfirm}
-              className="px-4 py-2 rounded-xl bg-[#1ed760] hover:bg-[#22e668] disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold text-xs transition-colors cursor-pointer disabled:cursor-not-allowed"
+              className="px-4 py-2 rounded-xl bg-[#1ed760] hover:bg-[#22e668] disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold text-xs cursor-pointer disabled:cursor-not-allowed"
             >
               {isProcessing
                 ? 'Transferring…'
                 : moveTracks
-                  ? `Move ${selectedCount} ${selectedCount === 1 ? 'Track' : 'Tracks'}`
-                  : `Copy ${selectedCount} ${selectedCount === 1 ? 'Track' : 'Tracks'}`}
+                  ? `Move ${selectedCount}`
+                  : `Copy ${selectedCount}`}
             </button>
           </div>
         </div>

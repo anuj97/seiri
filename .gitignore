@@ -1,6 +1,8 @@
 node_modules
 dist
 .certs
+.data
+youtube-auth.json
 .env
 .env.local
 .env.*.local

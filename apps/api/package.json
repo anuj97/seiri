@@ -13,7 +13,9 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@seiri/shared": "workspace:*"
+    "@googleapis/youtube": "^42.0.0",
+    "@seiri/shared": "workspace:*",
+    "google-auth-library": "^11.4.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

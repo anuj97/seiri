@@ -60,6 +60,7 @@ export interface ManagedTrackItem {
   externalUrl: string | null;
   popularity: number | null;
   releaseDate: string | null;
+  isrc?: string | null;
 }
 
 export interface SearchTrackResult {

@@ -137,6 +137,7 @@ function toManagedTrackItem(
     externalUrl: track.external_urls?.spotify ?? null,
     popularity: typeof track.popularity === 'number' ? track.popularity : null,
     releaseDate: track.album?.release_date ?? null,
+    isrc: track.external_ids?.isrc ?? null,
   };
 }
 

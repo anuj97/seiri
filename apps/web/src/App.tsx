@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SpotifyApi } from '@spotify/web-api-ts-sdk';
-import { Disc3, Plus } from 'lucide-react';
+import { Database, Disc3, Download, Plus } from 'lucide-react';
+import { YouTubeIcon } from './components/YouTubeIcon';
 import {
   authenticateWithSdk,
   consumeOAuthErrorFromUrl,
@@ -11,89 +12,173 @@ import {
 } from './lib/spotifyClient';
 import { getStoredClientId, saveClientId } from './lib/spotifyConfig';
 import { SpotifyPlaylistService } from './lib/playlistService';
-import { MockPlaylistService } from './lib/mockPlaylistService';
+import { seiriApi } from './lib/seiriApiClient';
 import {
-  buildExportCsv,
-  buildExportJson,
-  findDuplicateGroups,
+  formatDuration,
   formatSpotifyError,
   reorderArray,
   sanitizeFilename,
   triggerTextDownload,
 } from './lib/playlistUtils';
 import type {
-  CreatePlaylistInput,
-  ManagedTrackItem,
-  PlaylistManagerBackend,
+  CanonicalTrack,
+  CanonicalTrackInput,
+  CreateLocalPlaylistInput,
+  HydratedLocalPlaylist,
+  LocalPlaylistSummary,
   PlaylistSummary,
+  QuotaStatus,
+  RemoteSpotifyTrackSnapshot,
+  SearchTrackResult,
+  SyncDirection,
   ToastMessage,
   UserProfile,
+  YouTubeAuthStatus,
+  YouTubePlaylistSummary,
 } from './types/playlist';
-import { ConnectScreen } from './components/ConnectScreen';
 import { TopBar } from './components/TopBar';
 import { PlaylistSidebar } from './components/PlaylistSidebar';
 import { PlaylistHeader } from './components/PlaylistHeader';
 import { TrackTable } from './components/TrackTable';
 import { AddTracksDrawer } from './components/AddTracksDrawer';
 import { PlaylistFormModal } from './components/PlaylistFormModal';
-import { CoverUploadModal } from './components/CoverUploadModal';
 import { DedupeModal } from './components/DedupeModal';
 import { TransferTracksModal } from './components/TransferTracksModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { ToastStack } from './components/ToastStack';
+import { ProviderConnectModal } from './components/ProviderConnectModal';
+import { ImportPlaylistsModal } from './components/ImportPlaylistsModal';
+import { YouTubeSyncModal } from './components/YouTubeSyncModal';
+import { SpotifySyncModal } from './components/SpotifySyncModal';
+import { PinTrackBindingModal } from './components/PinTrackBindingModal';
+
+function consumeYouTubeCallbackParams(): {
+  connected: boolean;
+  error: string | null;
+} {
+  if (typeof window === 'undefined') return { connected: false, error: null };
+  const url = new URL(window.location.href);
+  const connected = url.searchParams.get('yt_connected') === '1';
+  const error = url.searchParams.get('yt_error');
+  if (connected || error) {
+    url.searchParams.delete('yt_connected');
+    url.searchParams.delete('yt_error');
+    window.history.replaceState({}, document.title, url.pathname + url.search);
+  }
+  return { connected, error };
+}
+
+function escapeCsvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+function buildLocalExportCsv(playlist: HydratedLocalPlaylist): string {
+  const header = [
+    'Position',
+    'Title',
+    'Artists',
+    'Album',
+    'Duration',
+    'ISRC',
+    'Spotify URI',
+    'YouTube URL',
+    'Added At',
+  ];
+  const rows = playlist.hydratedItems.map((entry) => [
+    String(entry.position + 1),
+    entry.track.title,
+    entry.track.artists.join('; '),
+    entry.track.album,
+    formatDuration(entry.track.durationMs),
+    entry.track.isrc ?? '',
+    entry.track.spotify?.uri ?? '',
+    entry.track.youtube?.externalUrl ?? '',
+    entry.addedAt,
+  ]);
+  return [header, ...rows]
+    .map((row) => row.map(escapeCsvCell).join(','))
+    .join('\r\n');
+}
 
 export function App() {
-  // Connection & session state
-  const [storedClientId, setStoredClientId] = useState<string>(() =>
-    getStoredClientId(),
-  );
-  const [backend, setBackend] = useState<PlaylistManagerBackend | null>(null);
-  const [sdkInstance, setSdkInstance] = useState<SpotifyApi | null>(null);
-  const [isInitializingAuth, setIsInitializingAuth] = useState(true);
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-
-  // Library state
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
-  const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
+  // Local Canonical Library State (Source of Truth)
+  const [playlists, setPlaylists] = useState<LocalPlaylistSummary[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
     null,
   );
-
-  // Selected playlist track state
-  const [tracks, setTracks] = useState<ManagedTrackItem[]>([]);
-  const [snapshotId, setSnapshotId] = useState('');
-  const [isLoadingTracks, setIsLoadingTracks] = useState(false);
-  const [loadProgress, setLoadProgress] = useState<{
-    loaded: number;
-    total: number;
-  } | null>(null);
-  const [tracksError, setTracksError] = useState<{
-    status?: number;
-    title: string;
-    detail: string;
-  } | null>(null);
-
-  // Selection & mutation state
-  const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set());
-  const lastSelectedRowKeyRef = useRef<string | null>(null);
+  const [activePlaylist, setActivePlaylist] =
+    useState<HydratedLocalPlaylist | null>(null);
+  const [isLoadingLibrary, setIsLoadingLibrary] = useState(true);
+  const [isLoadingActive, setIsLoadingActive] = useState(false);
   const [isMutating, setIsMutating] = useState(false);
 
-  // Modals & drawers
+  // Selection state
+  const [selectedEntryIds, setSelectedEntryIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const lastSelectedRef = useRef<string | null>(null);
+  const loadReqIdRef = useRef(0);
+
+  // Spotify Official SDK Connection State
+  const [storedSpotifyClientId, setStoredSpotifyClientId] = useState(() =>
+    getStoredClientId(),
+  );
+  const [spotifySdk, setSpotifySdk] = useState<SpotifyApi | null>(null);
+  const [spotifyService, setSpotifyService] =
+    useState<SpotifyPlaylistService | null>(null);
+  const [spotifyUser, setSpotifyUser] = useState<UserProfile | null>(null);
+  const [spotifyError, setSpotifyError] = useState<string | null>(null);
+  const [isConnectingSpotify, setIsConnectingSpotify] = useState(false);
+  const [remoteSpotifyPlaylists, setRemoteSpotifyPlaylists] = useState<
+    PlaylistSummary[]
+  >([]);
+
+  // YouTube Official API Connection State
+  const [youtubeAuth, setYoutubeAuth] = useState<YouTubeAuthStatus | null>(
+    null,
+  );
+  const [quotaStatus, setQuotaStatus] = useState<QuotaStatus | null>(null);
+  const [isConnectingYouTube, setIsConnectingYouTube] = useState(false);
+  const [remoteYouTubePlaylists, setRemoteYouTubePlaylists] = useState<
+    YouTubePlaylistSummary[]
+  >([]);
+
+  // Modals & Drawers
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [connectModal, setConnectModal] = useState<
+    'spotify' | 'youtube' | null
+  >(null);
+  const [importModal, setImportModal] = useState<'spotify' | 'youtube' | null>(
+    null,
+  );
+  const [isLoadingRemoteList, setIsLoadingRemoteList] = useState(false);
+  const [importingId, setImportingId] = useState<string | null>(null);
+
   const [addTracksOpen, setAddTracksOpen] = useState(false);
   const [playlistModal, setPlaylistModal] = useState<'create' | 'edit' | null>(
     null,
   );
-  const [coverModalOpen, setCoverModalOpen] = useState(false);
   const [dedupeModalOpen, setDedupeModalOpen] = useState(false);
   const [transferModalOpen, setTransferModalOpen] = useState(false);
-  const [unfollowConfirmOpen, setUnfollowConfirmOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [pinTrackTarget, setPinTrackTarget] = useState<CanonicalTrack | null>(
+    null,
+  );
+
+  const [youtubeSyncModal, setYoutubeSyncModal] = useState<{
+    open: boolean;
+    direction: SyncDirection;
+  }>({ open: false, direction: 'push' });
+  const [spotifySyncModal, setSpotifySyncModal] = useState<{
+    open: boolean;
+    direction: SyncDirection;
+  }>({ open: false, direction: 'push' });
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const tracksReqIdRef = useRef(0);
 
   const pushToast = useCallback(
     (kind: ToastMessage['kind'], title: string, detail?: string) => {
@@ -110,42 +195,45 @@ export function App() {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  const selectedPlaylist = useMemo(
+  const selectedSummary = useMemo(
     () => playlists.find((pl) => pl.id === selectedPlaylistId) ?? null,
     [playlists, selectedPlaylistId],
   );
 
   const exactDuplicateCount = useMemo(() => {
-    const groups = findDuplicateGroups(tracks, 'exact-uri');
-    return groups.reduce((sum, g) => sum + g.duplicates.length, 0);
-  }, [tracks]);
+    if (!activePlaylist) return 0;
+    const seen = new Set<string>();
+    let dups = 0;
+    for (const entry of activePlaylist.hydratedItems) {
+      if (seen.has(entry.trackId)) dups += 1;
+      else seen.add(entry.trackId);
+    }
+    return dups;
+  }, [activePlaylist]);
 
-  // Load user + all playlists for active backend
-  const loadLibrary = useCallback(
-    async (
-      activeBackend: PlaylistManagerBackend,
-      preferredPlaylistId?: string | null,
-    ) => {
+  // ---- Load Local Library & Provider Status ----
+
+  const refreshLocalLibrary = useCallback(
+    async (preferredPlaylistId?: string | null) => {
       setIsLoadingLibrary(true);
       try {
-        const [profile, allPlaylists] = await Promise.all([
-          activeBackend.getCurrentUser(),
-          activeBackend.getAllPlaylists(),
-        ]);
-        setUser(profile);
-        setPlaylists(allPlaylists);
-
+        const list = await seiriApi.listLocalPlaylists();
+        setPlaylists(list);
         setSelectedPlaylistId((current) => {
           const desired = preferredPlaylistId ?? current;
-          if (desired && allPlaylists.some((pl) => pl.id === desired)) {
+          if (desired && list.some((pl) => pl.id === desired)) {
             return desired;
           }
-          const firstEditable = allPlaylists.find((pl) => pl.canEdit);
-          return firstEditable?.id ?? allPlaylists[0]?.id ?? null;
+          return list[0]?.id ?? null;
         });
       } catch (err) {
-        const formatted = formatSpotifyError(err);
-        pushToast('error', formatted.title, formatted.detail);
+        pushToast(
+          'error',
+          'Local API unavailable',
+          err instanceof Error
+            ? err.message
+            : 'Make sure @seiri/api is running via `pnpm dev`.',
+        );
       } finally {
         setIsLoadingLibrary(false);
       }
@@ -153,556 +241,725 @@ export function App() {
     [pushToast],
   );
 
-  // Load tracks for a playlist with stale-request protection
-  const loadTracksForPlaylist = useCallback(
-    async (activeBackend: PlaylistManagerBackend, playlistId: string) => {
-      const reqId = ++tracksReqIdRef.current;
-      setIsLoadingTracks(true);
-      setTracksError(null);
-      setLoadProgress(null);
-      setSelectedRowKeys(new Set());
-      lastSelectedRowKeyRef.current = null;
-
+  const loadActivePlaylist = useCallback(
+    async (playlistId: string) => {
+      const reqId = ++loadReqIdRef.current;
+      setIsLoadingActive(true);
+      setSelectedEntryIds(new Set());
+      lastSelectedRef.current = null;
       try {
-        const result = await activeBackend.getPlaylistTracks(
-          playlistId,
-          (loaded, total) => {
-            if (tracksReqIdRef.current === reqId) {
-              setLoadProgress({ loaded, total });
-            }
-          },
-        );
-
-        if (tracksReqIdRef.current !== reqId) return;
-        setTracks(result.items);
-        setSnapshotId(result.snapshotId);
+        const res = await seiriApi.getLocalPlaylist(playlistId);
+        if (loadReqIdRef.current !== reqId) return;
+        setActivePlaylist(res.playlist);
         setPlaylists((prev) =>
-          prev.map((pl) =>
-            pl.id === playlistId
-              ? {
-                  ...pl,
-                  trackCount: result.items.length,
-                  snapshotId: result.snapshotId || pl.snapshotId,
-                }
-              : pl,
-          ),
+          prev.map((pl) => (pl.id === playlistId ? res.summary : pl)),
         );
       } catch (err) {
-        if (tracksReqIdRef.current !== reqId) return;
-        setTracks([]);
-        setTracksError(formatSpotifyError(err));
+        if (loadReqIdRef.current !== reqId) return;
+        pushToast(
+          'error',
+          'Could not load playlist',
+          err instanceof Error ? err.message : undefined,
+        );
       } finally {
-        if (tracksReqIdRef.current === reqId) {
-          setIsLoadingTracks(false);
-          setLoadProgress(null);
-        }
+        if (loadReqIdRef.current === reqId) setIsLoadingActive(false);
       }
     },
-    [],
+    [pushToast],
   );
 
-  // Bootstrap Spotify PKCE callback or existing cached session on mount
+  const refreshYouTubeStatus = useCallback(async () => {
+    try {
+      const [status, quota] = await Promise.all([
+        seiriApi.getYouTubeAuthStatus(),
+        seiriApi.getQuotaStatus(),
+      ]);
+      setYoutubeAuth(status);
+      setQuotaStatus(quota);
+    } catch {
+      // API server may not be started yet
+    }
+  }, []);
+
+  // Bootstrap on mount: local library + Spotify session + YouTube status
   useEffect(() => {
     let active = true;
 
-    async function bootstrapAuth() {
+    void refreshLocalLibrary();
+    void refreshYouTubeStatus();
+
+    const ytCallback = consumeYouTubeCallbackParams();
+    if (ytCallback.connected) {
+      pushToast('success', 'YouTube connected', 'Ready to import and sync playlists.');
+    } else if (ytCallback.error) {
+      pushToast('error', 'YouTube sign-in failed', ytCallback.error);
+    }
+
+    async function bootstrapSpotify() {
       const oauthError = consumeOAuthErrorFromUrl();
       if (oauthError) {
         if (active) {
-          setAuthError(
+          setSpotifyError(
             oauthError === 'access_denied'
-              ? 'Spotify authorization was cancelled before granting access.'
-              : `Spotify returned OAuth error: ${oauthError}`,
+              ? 'Spotify authorization was cancelled.'
+              : `Spotify OAuth error: ${oauthError}`,
           );
-          setIsInitializingAuth(false);
+          pushToast('error', 'Spotify sign-in failed', oauthError);
         }
         return;
       }
 
       const clientId = getStoredClientId();
-      if (!clientId) {
-        if (active) setIsInitializingAuth(false);
-        return;
-      }
+      if (!clientId) return;
 
       const sdk = createSpotifySdk(clientId);
       const oauthCode = getOAuthCodeFromUrl();
       const hasSession = await hasCachedSpotifySession(sdk);
-
-      if (!oauthCode && !hasSession) {
-        if (active) setIsInitializingAuth(false);
-        return;
-      }
+      if (!oauthCode && !hasSession) return;
 
       try {
         const authResult = await authenticateWithSdk(
           sdk,
           oauthCode ? `code:${oauthCode}` : 'cached-session',
         );
+        if (!active || !authResult.authenticated) return;
+
+        const service = new SpotifyPlaylistService(sdk);
+        const profile = await service.getCurrentUser();
         if (!active) return;
 
-        if (authResult.authenticated) {
-          const service = new SpotifyPlaylistService(sdk);
-          setSdkInstance(sdk);
-          setBackend(service);
-          setAuthError(null);
-          void loadLibrary(service);
-        }
+        setSpotifySdk(sdk);
+        setSpotifyService(service);
+        setSpotifyUser(profile);
+        setSpotifyError(null);
       } catch (err) {
         if (!active) return;
         signOutSpotifySdk(sdk);
-        setAuthError(
-          err instanceof Error
-            ? err.message
-            : 'Could not complete Spotify PKCE authentication.',
+        setSpotifyError(
+          err instanceof Error ? err.message : 'Spotify session expired.',
         );
-      } finally {
-        if (active) setIsInitializingAuth(false);
       }
     }
 
-    void bootstrapAuth();
+    void bootstrapSpotify();
 
     return () => {
       active = false;
     };
-  }, [loadLibrary]);
+  }, [refreshLocalLibrary, refreshYouTubeStatus, pushToast]);
 
-  // Fetch tracks whenever active playlist or backend changes
   useEffect(() => {
-    if (!backend || !selectedPlaylistId) {
-      setTracks([]);
-      setTracksError(null);
+    if (!selectedPlaylistId) {
+      setActivePlaylist(null);
       return;
     }
-    void loadTracksForPlaylist(backend, selectedPlaylistId);
-  }, [backend, selectedPlaylistId, loadTracksForPlaylist]);
+    void loadActivePlaylist(selectedPlaylistId);
+  }, [selectedPlaylistId, loadActivePlaylist]);
 
-  // Connect live Spotify account via official SDK PKCE flow
+  // ---- Provider Connect / Disconnect ----
+
   const handleConnectSpotify = async (clientId: string) => {
-    setIsConnecting(true);
-    setAuthError(null);
+    setIsConnectingSpotify(true);
+    setSpotifyError(null);
     saveClientId(clientId);
-    setStoredClientId(clientId);
+    setStoredSpotifyClientId(clientId);
 
     try {
       const sdk = createSpotifySdk(clientId);
       const result = await authenticateWithSdk(sdk, 'manual-connect');
       if (result.authenticated) {
         const service = new SpotifyPlaylistService(sdk);
-        setSdkInstance(sdk);
-        setBackend(service);
-        await loadLibrary(service);
+        const profile = await service.getCurrentUser();
+        setSpotifySdk(sdk);
+        setSpotifyService(service);
+        setSpotifyUser(profile);
+        setConnectModal(null);
+        pushToast('success', 'Spotify connected', `Signed in as ${profile.display_name}.`);
       }
     } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to start Spotify authorization.',
+      setSpotifyError(
+        err instanceof Error ? err.message : 'Spotify authorization failed.',
       );
-      setIsConnecting(false);
+    } finally {
+      setIsConnectingSpotify(false);
     }
   };
 
-  // Enter local sample preview mode
-  const handleEnterDemo = () => {
-    const demo = new MockPlaylistService();
-    setSdkInstance(null);
-    setBackend(demo);
-    setAuthError(null);
-    void loadLibrary(demo);
+  const handleDisconnectSpotify = () => {
+    if (spotifySdk) signOutSpotifySdk(spotifySdk);
+    setSpotifySdk(null);
+    setSpotifyService(null);
+    setSpotifyUser(null);
+    setRemoteSpotifyPlaylists([]);
+    pushToast('info', 'Spotify disconnected', 'Your local playlists remain intact.');
   };
 
-  // Sign out or exit preview
-  const handleSignOut = () => {
-    if (sdkInstance) {
-      signOutSpotifySdk(sdkInstance);
+  const handleConnectYouTube = async () => {
+    setIsConnectingYouTube(true);
+    try {
+      const { url } = await seiriApi.getYouTubeAuthUrl();
+      window.location.href = url;
+    } catch (err) {
+      pushToast(
+        'error',
+        'Could not start Google OAuth',
+        err instanceof Error ? err.message : undefined,
+      );
+      setIsConnectingYouTube(false);
     }
-    setSdkInstance(null);
-    setBackend(null);
-    setUser(null);
-    setPlaylists([]);
-    setSelectedPlaylistId(null);
-    setTracks([]);
-    setSelectedRowKeys(new Set());
-    setIsConnecting(false);
   };
 
-  // Refresh library and active playlist
-  const handleRefreshAll = async () => {
-    if (!backend) return;
-    await loadLibrary(backend, selectedPlaylistId);
-    if (selectedPlaylistId) {
-      await loadTracksForPlaylist(backend, selectedPlaylistId);
+  const handleDisconnectYouTube = async () => {
+    try {
+      await seiriApi.disconnectYouTube();
+      setRemoteYouTubePlaylists([]);
+      await refreshYouTubeStatus();
+      pushToast('info', 'YouTube disconnected', 'Your local playlists remain intact.');
+    } catch (err) {
+      pushToast(
+        'error',
+        'Disconnect failed',
+        err instanceof Error ? err.message : undefined,
+      );
     }
-    pushToast('info', 'Library synced');
   };
 
-  // Row selection (with Shift+Click range selection)
-  const handleToggleSelectRow = (
-    rowKey: string,
-    shiftKey: boolean,
-    visibleKeys: string[],
+  // ---- Import Modals ----
+
+  const openImportSpotify = async () => {
+    if (!spotifyService) {
+      setConnectModal('spotify');
+      return;
+    }
+    setImportModal('spotify');
+    setIsLoadingRemoteList(true);
+    try {
+      const list = await spotifyService.getAllPlaylists();
+      setRemoteSpotifyPlaylists(list);
+    } catch (err) {
+      const formatted = formatSpotifyError(err);
+      pushToast('error', formatted.title, formatted.detail);
+    } finally {
+      setIsLoadingRemoteList(false);
+    }
+  };
+
+  const openImportYouTube = async () => {
+    if (!youtubeAuth?.connected) {
+      setConnectModal('youtube');
+      return;
+    }
+    setImportModal('youtube');
+    setIsLoadingRemoteList(true);
+    try {
+      const res = await seiriApi.listYouTubePlaylists();
+      setRemoteYouTubePlaylists(res.playlists);
+      setQuotaStatus(res.quotaStatus);
+    } catch (err) {
+      pushToast(
+        'error',
+        'Could not load YouTube playlists',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setIsLoadingRemoteList(false);
+    }
+  };
+
+  const handleImportSpotifyPlaylist = async (
+    pl: PlaylistSummary,
+    linkToActiveLocal: boolean,
   ) => {
-    setSelectedRowKeys((prev) => {
-      const next = new Set(prev);
-      if (shiftKey && lastSelectedRowKeyRef.current) {
-        const start = visibleKeys.indexOf(lastSelectedRowKeyRef.current);
-        const end = visibleKeys.indexOf(rowKey);
-        if (start !== -1 && end !== -1) {
-          const [low, high] = start < end ? [start, end] : [end, start];
-          for (let idx = low; idx <= high; idx += 1) {
-            next.add(visibleKeys[idx]);
-          }
-          return next;
-        }
-      }
+    if (!spotifyService) return;
+    setImportingId(pl.id);
+    try {
+      const tracksRes = await spotifyService.getPlaylistTracks(pl.id);
+      const snapshots: RemoteSpotifyTrackSnapshot[] = tracksRes.items
+        .filter((item) => !item.isLocal)
+        .map((item) => ({
+          uri: item.uri,
+          id: item.id,
+          title: item.name,
+          artists: item.artists,
+          album: item.albumName,
+          durationMs: item.durationMs,
+          artworkUrl: item.albumImage,
+          explicit: item.explicit,
+          isrc: item.isrc ?? null,
+          releaseDate: item.releaseDate,
+          addedAt: item.addedAt,
+          externalUrl: item.externalUrl,
+        }));
 
-      if (next.has(rowKey)) {
-        next.delete(rowKey);
-      } else {
-        next.add(rowKey);
+      const res = await seiriApi.importSpotifyPlaylist({
+        spotifyPlaylistId: pl.id,
+        uri: pl.uri,
+        name: pl.name,
+        description: pl.description,
+        isPublic: pl.public,
+        canEdit: pl.canEdit,
+        snapshotId: tracksRes.snapshotId || pl.snapshotId,
+        coverImageUrl: pl.images[0]?.url ?? null,
+        externalUrl: pl.externalUrl,
+        tracks: snapshots,
+        linkToLocalPlaylistId:
+          linkToActiveLocal && activePlaylist ? activePlaylist.id : undefined,
+      });
+
+      await refreshLocalLibrary(res.playlist.id);
+      setActivePlaylist(res.playlist);
+      setImportModal(null);
+      pushToast(
+        'success',
+        linkToActiveLocal ? 'Spotify playlist linked' : 'Imported from Spotify',
+        `“${res.playlist.name}” (${res.playlist.hydratedItems.length} tracks) is saved locally.`,
+      );
+    } catch (err) {
+      const formatted = formatSpotifyError(err);
+      pushToast('error', formatted.title, formatted.detail);
+    } finally {
+      setImportingId(null);
+    }
+  };
+
+  const handleImportYouTubePlaylist = async (
+    ytPl: YouTubePlaylistSummary,
+    linkToActiveLocal: boolean,
+  ) => {
+    setImportingId(ytPl.id);
+    try {
+      const res = await seiriApi.importYouTubePlaylist({
+        youtubePlaylistId: ytPl.id,
+        linkToLocalPlaylistId:
+          linkToActiveLocal && activePlaylist ? activePlaylist.id : undefined,
+      });
+
+      await refreshLocalLibrary(res.playlist.id);
+      setActivePlaylist(res.playlist);
+      await refreshYouTubeStatus();
+      setImportModal(null);
+      pushToast(
+        'success',
+        linkToActiveLocal ? 'YouTube playlist linked' : 'Imported from YouTube',
+        linkToActiveLocal
+          ? `Linked “${ytPl.title}” — cross-matched ${res.crossLinkedCount} tracks with 0 search quota.`
+          : `Imported “${res.playlist.name}” (${res.playlist.hydratedItems.length} videos) into Local.`,
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'YouTube import failed',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setImportingId(null);
+    }
+  };
+
+  // ---- Open Sync Modals ----
+
+  const handleOpenSpotifySync = async (direction: SyncDirection) => {
+    if (!spotifyService || !spotifyUser) {
+      setConnectModal('spotify');
+      return;
+    }
+    try {
+      const list = await spotifyService.getAllPlaylists();
+      setRemoteSpotifyPlaylists(list);
+      setSpotifySyncModal({ open: true, direction });
+    } catch (err) {
+      const formatted = formatSpotifyError(err);
+      pushToast('error', formatted.title, formatted.detail);
+    }
+  };
+
+  const handleOpenYouTubeSync = async (direction: SyncDirection) => {
+    if (!youtubeAuth?.connected) {
+      setConnectModal('youtube');
+      return;
+    }
+    try {
+      const res = await seiriApi.listYouTubePlaylists();
+      setRemoteYouTubePlaylists(res.playlists);
+      setQuotaStatus(res.quotaStatus);
+      setYoutubeSyncModal({ open: true, direction });
+    } catch (err) {
+      pushToast(
+        'error',
+        'Could not fetch YouTube playlists',
+        err instanceof Error ? err.message : undefined,
+      );
+    }
+  };
+
+  // ---- Local Playlist CRUD ----
+
+  const applyPlaylistMutationResult = (res: {
+    playlist: HydratedLocalPlaylist;
+    summary: LocalPlaylistSummary;
+  }) => {
+    setActivePlaylist(res.playlist);
+    setPlaylists((prev) => {
+      const exists = prev.some((p) => p.id === res.summary.id);
+      if (exists) {
+        return prev.map((p) => (p.id === res.summary.id ? res.summary : p));
       }
-      lastSelectedRowKeyRef.current = rowKey;
-      return next;
+      return [res.summary, ...prev];
     });
   };
 
-  const handleSelectAllVisible = (visibleKeys: string[]) => {
-    setSelectedRowKeys(new Set(visibleKeys));
-  };
-
-  // Create or Edit playlist
-  const handleSavePlaylistForm = async (values: CreatePlaylistInput) => {
-    if (!backend || !user) return;
+  const handleSavePlaylistForm = async (values: CreateLocalPlaylistInput) => {
     setIsMutating(true);
     try {
       if (playlistModal === 'create') {
-        const created = await backend.createPlaylist(user.id, values);
-        setPlaylists((prev) => [created, ...prev]);
-        setSelectedPlaylistId(created.id);
+        const res = await seiriApi.createLocalPlaylist(values);
+        applyPlaylistMutationResult(res);
+        setSelectedPlaylistId(res.playlist.id);
         setPlaylistModal(null);
-        pushToast('success', 'Playlist created', `“${created.name}” is ready.`);
-      } else if (playlistModal === 'edit' && selectedPlaylist) {
-        await backend.updatePlaylistDetails(selectedPlaylist.id, values);
-        setPlaylists((prev) =>
-          prev.map((pl) =>
-            pl.id === selectedPlaylist.id
-              ? {
-                  ...pl,
-                  name: values.name,
-                  description: values.description,
-                  public: values.collaborative ? false : values.isPublic,
-                  collaborative: values.collaborative,
-                }
-              : pl,
-          ),
-        );
+        pushToast('success', 'Local playlist created', `“${res.playlist.name}”`);
+      } else if (playlistModal === 'edit' && activePlaylist) {
+        const res = await seiriApi.updateLocalPlaylist(activePlaylist.id, values);
+        applyPlaylistMutationResult(res);
         setPlaylistModal(null);
-        pushToast('success', 'Playlist details updated');
+        pushToast('success', 'Local playlist updated');
       }
     } catch (err) {
-      const formatted = formatSpotifyError(err);
-      pushToast('error', formatted.title, formatted.detail);
+      pushToast(
+        'error',
+        'Save failed',
+        err instanceof Error ? err.message : undefined,
+      );
     } finally {
       setIsMutating(false);
     }
   };
 
-  // Upload custom cover
-  const handleUploadCover = async (base64Jpeg: string) => {
-    if (!backend || !selectedPlaylist) return;
+  const handleAddTracks = async (
+    tracks: CanonicalTrackInput[],
+    position?: number,
+  ) => {
+    if (!activePlaylist) return;
     setIsMutating(true);
     try {
-      await backend.uploadPlaylistCover(selectedPlaylist.id, base64Jpeg);
-      const previewUrl = `data:image/jpeg;base64,${base64Jpeg}`;
-      setPlaylists((prev) =>
-        prev.map((pl) =>
-          pl.id === selectedPlaylist.id
-            ? { ...pl, images: [{ url: previewUrl, width: 512, height: 512 }] }
-            : pl,
-        ),
-      );
-      setCoverModalOpen(false);
+      const res = await seiriApi.addTracksToLocalPlaylist(activePlaylist.id, {
+        tracks,
+        position,
+      });
+      applyPlaylistMutationResult(res);
       pushToast(
         'success',
-        'Cover image uploaded',
-        backend.mode === 'spotify'
-          ? 'Spotify may take a few seconds to propagate new artwork across clients.'
-          : undefined,
+        `Added ${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'} locally`,
       );
     } catch (err) {
-      const formatted = formatSpotifyError(err);
-      pushToast('error', formatted.title, formatted.detail);
-    } finally {
-      setIsMutating(false);
-    }
-  };
-
-  // Add tracks (from search or URI paste)
-  const handleAddUris = async (uris: string[], position?: number) => {
-    if (!backend || !selectedPlaylist) return;
-    setIsMutating(true);
-    try {
-      await backend.addTracks(selectedPlaylist.id, uris, position);
-      await loadTracksForPlaylist(backend, selectedPlaylist.id);
       pushToast(
-        'success',
-        `Added ${uris.length} ${uris.length === 1 ? 'track' : 'tracks'}`,
-        `Updated “${selectedPlaylist.name}”.`,
+        'error',
+        'Could not add track',
+        err instanceof Error ? err.message : undefined,
       );
-    } catch (err) {
-      const formatted = formatSpotifyError(err);
-      pushToast('error', formatted.title, formatted.detail);
       throw err;
     } finally {
       setIsMutating(false);
     }
   };
 
-  // Remove selected rows (or single row, or duplicates)
-  const handleRemoveRows = async (rowKeysToRemove: Set<string>) => {
-    if (!backend || !selectedPlaylist || rowKeysToRemove.size === 0) return;
+  const handleRemoveEntries = async (entryIds: string[]) => {
+    if (!activePlaylist || entryIds.length === 0) return;
     setIsMutating(true);
     try {
-      await backend.removeTracksByPosition(
-        selectedPlaylist.id,
-        tracks,
-        rowKeysToRemove,
-        snapshotId || undefined,
+      const res = await seiriApi.removeEntriesFromLocalPlaylist(
+        activePlaylist.id,
+        entryIds,
       );
-      setSelectedRowKeys(new Set());
-      await loadTracksForPlaylist(backend, selectedPlaylist.id);
+      applyPlaylistMutationResult(res);
+      setSelectedEntryIds(new Set());
       pushToast(
         'success',
-        `Removed ${rowKeysToRemove.size} ${
-          rowKeysToRemove.size === 1 ? 'track' : 'tracks'
+        `Removed ${entryIds.length} ${
+          entryIds.length === 1 ? 'track' : 'tracks'
         }`,
       );
     } catch (err) {
-      const formatted = formatSpotifyError(err);
-      pushToast('error', formatted.title, formatted.detail);
+      pushToast(
+        'error',
+        'Remove failed',
+        err instanceof Error ? err.message : undefined,
+      );
     } finally {
       setIsMutating(false);
     }
   };
 
-  // Drag-and-drop or Up/Down single-track reorder (optimistic with rollback)
-  const handleReorderTrack = async (fromIndex: number, toIndex: number) => {
-    if (!backend || !selectedPlaylist || fromIndex === toIndex) return;
-    const previousTracks = tracks;
-    const optimistic = reorderArray(tracks, fromIndex, toIndex).map(
-      (item, idx) => ({ ...item, position: idx }),
-    );
-    setTracks(optimistic);
-    setIsMutating(true);
+  const handleReorderEntry = async (fromIndex: number, toIndex: number) => {
+    if (!activePlaylist || fromIndex === toIndex) return;
+    const previous = activePlaylist;
+    const optimisticItems = reorderArray(
+      activePlaylist.hydratedItems,
+      fromIndex,
+      toIndex,
+    ).map((entry, idx) => ({ ...entry, position: idx }));
+    setActivePlaylist({ ...activePlaylist, hydratedItems: optimisticItems });
 
+    setIsMutating(true);
     try {
-      const nextSnap = await backend.reorderTrack(
-        selectedPlaylist.id,
+      const res = await seiriApi.reorderLocalPlaylistItem(
+        activePlaylist.id,
         fromIndex,
         toIndex,
-        snapshotId || undefined,
       );
-      if (nextSnap) setSnapshotId(nextSnap);
+      applyPlaylistMutationResult(res);
     } catch (err) {
-      setTracks(previousTracks);
-      const formatted = formatSpotifyError(err);
-      pushToast('error', formatted.title, formatted.detail);
+      setActivePlaylist(previous);
+      pushToast(
+        'error',
+        'Reorder failed',
+        err instanceof Error ? err.message : undefined,
+      );
     } finally {
       setIsMutating(false);
     }
   };
 
-  // Persist current sorted view back to Spotify
-  const handleCommitOrder = async (orderedUris: string[]) => {
-    if (!backend || !selectedPlaylist) return;
+  const handleCommitLocalOrder = async (orderedEntryIds: string[]) => {
+    if (!activePlaylist) return;
     setIsMutating(true);
     try {
-      await backend.replacePlaylistOrder(selectedPlaylist.id, orderedUris);
-      await loadTracksForPlaylist(backend, selectedPlaylist.id);
+      const res = await seiriApi.replaceLocalPlaylistOrder(
+        activePlaylist.id,
+        orderedEntryIds,
+      );
+      applyPlaylistMutationResult(res);
       pushToast(
         'success',
-        'Playlist order saved',
-        `Updated track order in “${selectedPlaylist.name}”.`,
+        'Local track order saved',
+        'Push to Spotify or YouTube whenever ready.',
       );
     } catch (err) {
-      const formatted = formatSpotifyError(err);
-      pushToast('error', formatted.title, formatted.detail);
+      pushToast(
+        'error',
+        'Save order failed',
+        err instanceof Error ? err.message : undefined,
+      );
     } finally {
       setIsMutating(false);
     }
   };
 
-  // Copy or Move selected tracks to another editable playlist
   const handleTransferTracks = async (
     targetPlaylistId: string,
     move: boolean,
   ) => {
-    if (!backend || !selectedPlaylist) return;
-    const chosen = tracks.filter((item) => selectedRowKeys.has(item.rowKey));
-    const uris = chosen
-      .filter((item) => !item.isLocal)
-      .map((item) => item.uri);
+    if (!activePlaylist) return;
+    const chosen = activePlaylist.hydratedItems.filter((entry) =>
+      selectedEntryIds.has(entry.entryId),
+    );
+    if (chosen.length === 0) return;
 
-    if (uris.length === 0) {
-      pushToast(
-        'error',
-        'No transferable tracks selected',
-        'Local audio files cannot be transferred via the Spotify Web API.',
-      );
-      return;
-    }
-
-    const targetPlaylist = playlists.find((pl) => pl.id === targetPlaylistId);
     setIsMutating(true);
     try {
-      await backend.addTracks(targetPlaylistId, uris);
+      const targetRes = await seiriApi.addTracksToLocalPlaylist(
+        targetPlaylistId,
+        { trackIds: chosen.map((c) => c.trackId) },
+      );
       setPlaylists((prev) =>
         prev.map((pl) =>
-          pl.id === targetPlaylistId
-            ? { ...pl, trackCount: pl.trackCount + uris.length }
-            : pl,
+          pl.id === targetPlaylistId ? targetRes.summary : pl,
         ),
       );
 
-      if (move && selectedPlaylist.canEdit) {
-        await backend.removeTracksByPosition(
-          selectedPlaylist.id,
-          tracks,
-          selectedRowKeys,
-          snapshotId || undefined,
+      if (move) {
+        const srcRes = await seiriApi.removeEntriesFromLocalPlaylist(
+          activePlaylist.id,
+          chosen.map((c) => c.entryId),
         );
-        await loadTracksForPlaylist(backend, selectedPlaylist.id);
+        applyPlaylistMutationResult(srcRes);
       }
 
-      setSelectedRowKeys(new Set());
+      setSelectedEntryIds(new Set());
       pushToast(
         'success',
-        move ? 'Tracks moved' : 'Tracks copied',
-        `${uris.length} ${uris.length === 1 ? 'track' : 'tracks'} → “${
-          targetPlaylist?.name ?? 'destination playlist'
-        }”.`,
+        move ? 'Tracks moved locally' : 'Tracks copied locally',
+        `${chosen.length} tracks → “${targetRes.playlist.name}”.`,
       );
     } catch (err) {
-      const formatted = formatSpotifyError(err);
-      pushToast('error', formatted.title, formatted.detail);
+      pushToast(
+        'error',
+        'Transfer failed',
+        err instanceof Error ? err.message : undefined,
+      );
     } finally {
       setIsMutating(false);
     }
   };
 
-  // Clone entire playlist
-  const handleDuplicatePlaylist = async () => {
-    if (!backend || !user || !selectedPlaylist) return;
+  const handleClonePlaylist = async () => {
+    if (!activePlaylist) return;
     setIsMutating(true);
     try {
-      const copyName = `${selectedPlaylist.name} (Copy)`;
-      const created = await backend.duplicatePlaylist(
-        user.id,
-        selectedPlaylist,
-        tracks,
-        copyName,
-      );
-      setPlaylists((prev) => [created, ...prev]);
-      setSelectedPlaylistId(created.id);
-      pushToast(
-        'success',
-        'Playlist cloned',
-        `Created “${created.name}” with ${created.trackCount} tracks.`,
-      );
+      const res = await seiriApi.cloneLocalPlaylist(activePlaylist.id);
+      applyPlaylistMutationResult(res);
+      setSelectedPlaylistId(res.playlist.id);
+      pushToast('success', 'Local playlist cloned', `Created “${res.playlist.name}”.`);
     } catch (err) {
-      const formatted = formatSpotifyError(err);
-      pushToast('error', formatted.title, formatted.detail);
+      pushToast(
+        'error',
+        'Clone failed',
+        err instanceof Error ? err.message : undefined,
+      );
     } finally {
       setIsMutating(false);
     }
   };
 
-  // Unfollow / Delete playlist
-  const handleConfirmUnfollow = async () => {
-    if (!backend || !selectedPlaylist) return;
-    const removed = selectedPlaylist;
+  const handleConfirmDelete = async () => {
+    if (!activePlaylist) return;
+    const target = activePlaylist;
     setIsMutating(true);
     try {
-      await backend.unfollowPlaylist(removed.id);
-      const remaining = playlists.filter((pl) => pl.id !== removed.id);
+      await seiriApi.deleteLocalPlaylist(target.id);
+      const remaining = playlists.filter((pl) => pl.id !== target.id);
       setPlaylists(remaining);
       setSelectedPlaylistId(remaining[0]?.id ?? null);
-      setUnfollowConfirmOpen(false);
+      setDeleteConfirmOpen(false);
       pushToast(
         'success',
-        removed.role === 'owned' ? 'Playlist removed' : 'Playlist unfollowed',
-        `Removed “${removed.name}” from your library.`,
+        'Local playlist deleted',
+        `Deleted “${target.name}” locally (remote Spotify/YouTube playlists were untouched).`,
       );
     } catch (err) {
-      const formatted = formatSpotifyError(err);
-      pushToast('error', formatted.title, formatted.detail);
+      pushToast(
+        'error',
+        'Delete failed',
+        err instanceof Error ? err.message : undefined,
+      );
     } finally {
       setIsMutating(false);
     }
+  };
+
+  const handleUnlinkProvider = async (provider: 'spotify' | 'youtube') => {
+    if (!activePlaylist) return;
+    setIsMutating(true);
+    try {
+      const res = await seiriApi.unlinkProvider(activePlaylist.id, provider);
+      applyPlaylistMutationResult(res);
+      pushToast(
+        'info',
+        `Unlinked ${provider === 'spotify' ? 'Spotify' : 'YouTube'}`,
+        'Local playlist and tracks remain intact.',
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Unlink failed',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  // Pin individual track binding
+  const handlePinYouTubeBinding = async (
+    trackId: string,
+    urlOrVideoId: string,
+  ) => {
+    const updatedTrack = await seiriApi.pinYouTubeToTrack(
+      trackId,
+      urlOrVideoId,
+    );
+    setPinTrackTarget(updatedTrack);
+    if (activePlaylist) {
+      await loadActivePlaylist(activePlaylist.id);
+    }
+    await refreshYouTubeStatus();
+    pushToast('success', 'YouTube video pinned to track');
+  };
+
+  const handlePinSpotifyBinding = async (
+    trackId: string,
+    result: SearchTrackResult,
+  ) => {
+    const updatedTrack = await seiriApi.pinSpotifyToTrack({
+      trackId,
+      uri: result.uri,
+      id: result.id,
+      externalUrl: result.externalUrl,
+      album: result.albumName,
+      artworkUrl: result.albumImage,
+      durationMs: result.durationMs,
+      artists: result.artists,
+      title: result.name,
+    });
+    setPinTrackTarget(updatedTrack);
+    if (activePlaylist) {
+      await loadActivePlaylist(activePlaylist.id);
+    }
+    pushToast('success', 'Spotify track pinned');
+  };
+
+  // Selection with Shift+Click
+  const handleToggleSelectRow = (
+    entryId: string,
+    shiftKey: boolean,
+    visibleIds: string[],
+  ) => {
+    setSelectedEntryIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastSelectedRef.current) {
+        const start = visibleIds.indexOf(lastSelectedRef.current);
+        const end = visibleIds.indexOf(entryId);
+        if (start !== -1 && end !== -1) {
+          const [low, high] = start < end ? [start, end] : [end, start];
+          for (let idx = low; idx <= high; idx += 1) {
+            next.add(visibleIds[idx]);
+          }
+          return next;
+        }
+      }
+      if (next.has(entryId)) next.delete(entryId);
+      else next.add(entryId);
+      lastSelectedRef.current = entryId;
+      return next;
+    });
   };
 
   // Export CSV / JSON
   const handleExportCsv = () => {
-    if (!selectedPlaylist || tracks.length === 0) return;
-    const csv = buildExportCsv(tracks);
+    if (!activePlaylist) return;
     triggerTextDownload(
-      `${sanitizeFilename(selectedPlaylist.name)}.csv`,
-      csv,
+      `${sanitizeFilename(activePlaylist.name)}.csv`,
+      buildLocalExportCsv(activePlaylist),
       'text/csv;charset=utf-8',
     );
-    pushToast('info', 'CSV exported', `${tracks.length} tracks saved locally.`);
+    pushToast('info', 'CSV exported');
   };
 
   const handleExportJson = () => {
-    if (!selectedPlaylist || tracks.length === 0) return;
-    const json = buildExportJson(selectedPlaylist, tracks);
+    if (!activePlaylist) return;
     triggerTextDownload(
-      `${sanitizeFilename(selectedPlaylist.name)}.json`,
-      json,
+      `${sanitizeFilename(activePlaylist.name)}.json`,
+      JSON.stringify(activePlaylist, null, 2),
       'application/json;charset=utf-8',
     );
-    pushToast('info', 'JSON exported', `${tracks.length} tracks saved locally.`);
+    pushToast('info', 'JSON exported');
   };
-
-  // Initial auth check spinner
-  if (isInitializingAuth) {
-    return (
-      <div className="min-h-screen bg-[#0b0d10] flex flex-col items-center justify-center gap-3 text-zinc-400">
-        <div className="w-10 h-10 rounded-xl bg-[#1ed760]/15 border border-[#1ed760]/30 flex items-center justify-center text-[#1ed760] animate-pulse">
-          <Disc3 className="w-5 h-5" />
-        </div>
-        <p className="text-xs font-medium">Checking Spotify session…</p>
-      </div>
-    );
-  }
-
-  // Unauthenticated onboarding screen
-  if (!backend) {
-    return (
-      <>
-        <ConnectScreen
-          initialClientId={storedClientId}
-          authError={authError}
-          isConnecting={isConnecting}
-          onConnect={handleConnectSpotify}
-          onEnterDemo={handleEnterDemo}
-        />
-        <ToastStack toasts={toasts} onDismiss={dismissToast} />
-      </>
-    );
-  }
 
   return (
     <div className="h-screen flex flex-col bg-[#0b0d10] text-[#f3f5f7] overflow-hidden">
       <TopBar
-        mode={backend.mode}
-        user={user}
-        isRefreshing={isLoadingLibrary || isLoadingTracks}
-        onRefresh={() => void handleRefreshAll()}
-        onSignOut={handleSignOut}
-        onConnectRealSpotify={handleSignOut}
+        spotifyUser={spotifyUser}
+        youtubeAuth={youtubeAuth}
+        quotaStatus={quotaStatus}
+        isRefreshing={isLoadingLibrary || isLoadingActive}
+        onRefresh={() => {
+          void refreshLocalLibrary(selectedPlaylistId);
+          if (selectedPlaylistId) void loadActivePlaylist(selectedPlaylistId);
+          void refreshYouTubeStatus();
+        }}
+        onOpenConnectSpotify={() => setConnectModal('spotify')}
+        onDisconnectSpotify={handleDisconnectSpotify}
+        onOpenConnectYouTube={() => setConnectModal('youtube')}
+        onDisconnectYouTube={() => void handleDisconnectYouTube()}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
       />
 
@@ -715,138 +972,226 @@ export function App() {
           onCloseMobile={() => setMobileSidebarOpen(false)}
           onSelectPlaylist={(id) => setSelectedPlaylistId(id)}
           onCreateNew={() => setPlaylistModal('create')}
+          onImportSpotify={() => void openImportSpotify()}
+          onImportYouTube={() => void openImportYouTube()}
         />
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0b0d10]">
-          {selectedPlaylist ? (
+          {activePlaylist ? (
             <>
               <PlaylistHeader
-                playlist={selectedPlaylist}
-                tracks={tracks}
+                playlist={activePlaylist}
+                summary={selectedSummary}
                 duplicateCount={exactDuplicateCount}
-                isBusy={isMutating || isLoadingTracks}
+                isBusy={isMutating || isLoadingActive}
                 onOpenAddTracks={() => setAddTracksOpen(true)}
                 onOpenEditDetails={() => setPlaylistModal('edit')}
-                onOpenCoverUpload={() => setCoverModalOpen(true)}
                 onOpenDedupe={() => setDedupeModalOpen(true)}
-                onDuplicatePlaylist={() => void handleDuplicatePlaylist()}
+                onClonePlaylist={() => void handleClonePlaylist()}
                 onExportCsv={handleExportCsv}
                 onExportJson={handleExportJson}
-                onRequestUnfollow={() => setUnfollowConfirmOpen(true)}
+                onRequestDelete={() => setDeleteConfirmOpen(true)}
+                onOpenSpotifySync={(dir) => void handleOpenSpotifySync(dir)}
+                onOpenYouTubeSync={(dir) => void handleOpenYouTubeSync(dir)}
+                onUnlinkProvider={(provider) =>
+                  void handleUnlinkProvider(provider)
+                }
               />
 
               <TrackTable
-                playlist={selectedPlaylist}
-                tracks={tracks}
-                isLoading={isLoadingTracks}
-                loadProgress={loadProgress}
-                tracksError={tracksError}
-                selectedRowKeys={selectedRowKeys}
+                playlist={activePlaylist}
+                isLoading={isLoadingActive}
+                selectedEntryIds={selectedEntryIds}
                 isMutating={isMutating}
                 onToggleSelectRow={handleToggleSelectRow}
-                onSelectAllVisible={handleSelectAllVisible}
-                onClearSelection={() => setSelectedRowKeys(new Set())}
-                onRemoveRows={(keys) => void handleRemoveRows(keys)}
-                onReorderTrack={(from, to) => void handleReorderTrack(from, to)}
-                onCommitOrder={(uris) => void handleCommitOrder(uris)}
+                onSelectAllVisible={(ids) => setSelectedEntryIds(new Set(ids))}
+                onClearSelection={() => setSelectedEntryIds(new Set())}
+                onRemoveEntries={(ids) => void handleRemoveEntries(ids)}
+                onReorderEntry={(from, to) => void handleReorderEntry(from, to)}
+                onCommitLocalOrder={(ids) => void handleCommitLocalOrder(ids)}
                 onOpenTransferModal={() => setTransferModalOpen(true)}
                 onOpenAddTracks={() => setAddTracksOpen(true)}
-                onRetryLoad={() =>
-                  void loadTracksForPlaylist(backend, selectedPlaylist.id)
-                }
+                onInspectTrackBindings={(track) => setPinTrackTarget(track)}
               />
             </>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
-              <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-500">
-                <Disc3 className="w-7 h-7" />
-              </div>
-              <h2 className="text-lg font-semibold text-white">
-                {isLoadingLibrary
-                  ? 'Loading your Spotify library…'
-                  : 'Select or create a playlist'}
-              </h2>
-              {!isLoadingLibrary && (
-                <>
-                  <p className="text-xs text-zinc-400 max-w-sm">
-                    Pick a playlist from the sidebar to manage tracks, or create
-                    a brand new one directly in your Spotify account.
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+              <div className="max-w-lg w-full space-y-5">
+                <div className="w-14 h-14 rounded-2xl bg-[#1ed760]/12 border border-[#1ed760]/30 flex items-center justify-center text-[#1ed760] mx-auto">
+                  {isLoadingLibrary ? (
+                    <Disc3 className="w-7 h-7 animate-spin" />
+                  ) : (
+                    <Database className="w-7 h-7" />
+                  )}
+                </div>
+
+                <div>
+                  <h2 className="text-xl font-semibold text-white">
+                    {isLoadingLibrary
+                      ? 'Loading your local library…'
+                      : 'Local-First Playlist Studio'}
+                  </h2>
+                  <p className="text-xs text-zinc-400 mt-2 leading-relaxed">
+                    Your canonical playlists live locally on disk in{' '}
+                    <code className="font-mono text-zinc-300">
+                      apps/api/.data/
+                    </code>
+                    . Import from Spotify or YouTube, edit locally, and push or
+                    pull with official SDKs whenever you choose.
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => setPlaylistModal('create')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1ed760] hover:bg-[#22e668] text-zinc-950 font-semibold text-xs cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4 stroke-[2.5]" />
-                    New Playlist
-                  </button>
-                </>
-              )}
+                </div>
+
+                {!isLoadingLibrary && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setPlaylistModal('create')}
+                      className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-white/10 text-xs font-semibold text-white cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-5 h-5 text-[#1ed760]" />
+                      New Local Playlist
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void openImportSpotify()}
+                      className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-[#1ed760]/25 text-xs font-semibold text-[#1ed760] cursor-pointer transition-colors"
+                    >
+                      <Download className="w-5 h-5" />
+                      Import from Spotify
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void openImportYouTube()}
+                      className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-rose-500/25 text-xs font-semibold text-rose-300 cursor-pointer transition-colors"
+                    >
+                      <YouTubeIcon className="w-5 h-5" />
+                      Import from YouTube
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </main>
       </div>
 
-      {/* Drawers & Modals */}
-      {selectedPlaylist && (
+      {/* Modals & Drawers */}
+      <ProviderConnectModal
+        open={connectModal}
+        initialSpotifyClientId={storedSpotifyClientId}
+        spotifyError={spotifyError}
+        isConnectingSpotify={isConnectingSpotify}
+        youtubeAuth={youtubeAuth}
+        isConnectingYouTube={isConnectingYouTube}
+        onClose={() => setConnectModal(null)}
+        onConnectSpotify={(id) => void handleConnectSpotify(id)}
+        onConnectYouTube={() => void handleConnectYouTube()}
+        onRefreshYouTubeStatus={() => void refreshYouTubeStatus()}
+      />
+
+      <ImportPlaylistsModal
+        open={importModal}
+        activeLocalPlaylistName={activePlaylist?.name ?? null}
+        spotifyPlaylists={remoteSpotifyPlaylists}
+        youtubePlaylists={remoteYouTubePlaylists}
+        isLoadingRemote={isLoadingRemoteList}
+        importingId={importingId}
+        onClose={() => setImportModal(null)}
+        onImportSpotify={handleImportSpotifyPlaylist}
+        onImportYouTube={handleImportYouTubePlaylist}
+      />
+
+      {activePlaylist && (
         <>
           <AddTracksDrawer
             open={addTracksOpen}
-            playlistName={selectedPlaylist.name}
+            playlistName={activePlaylist.name}
+            spotifyConnected={Boolean(spotifyService)}
             onClose={() => setAddTracksOpen(false)}
-            onSearch={(q, offset) => backend.searchTracks(q, offset)}
-            onAddUris={handleAddUris}
-          />
-
-          <CoverUploadModal
-            open={coverModalOpen}
-            playlistName={selectedPlaylist.name}
-            isUploading={isMutating}
-            onClose={() => setCoverModalOpen(false)}
-            onUpload={handleUploadCover}
+            onConnectSpotify={() => {
+              setAddTracksOpen(false);
+              setConnectModal('spotify');
+            }}
+            onSearchSpotify={
+              spotifyService
+                ? (q, offset) => spotifyService.searchTracks(q, offset)
+                : undefined
+            }
+            onAddTracks={handleAddTracks}
           />
 
           <DedupeModal
             open={dedupeModalOpen}
-            playlistName={selectedPlaylist.name}
-            tracks={tracks}
+            playlistName={activePlaylist.name}
+            entries={activePlaylist.hydratedItems}
             isProcessing={isMutating}
             onClose={() => setDedupeModalOpen(false)}
-            onConfirmDedupe={handleRemoveRows}
+            onConfirmDedupe={handleRemoveEntries}
           />
 
           <TransferTracksModal
             open={transferModalOpen}
-            sourcePlaylist={selectedPlaylist}
+            sourcePlaylistId={activePlaylist.id}
+            sourcePlaylistName={activePlaylist.name}
             allPlaylists={playlists}
-            selectedCount={selectedRowKeys.size}
+            selectedCount={selectedEntryIds.size}
             isProcessing={isMutating}
             onClose={() => setTransferModalOpen(false)}
             onConfirm={handleTransferTracks}
           />
 
           <ConfirmModal
-            open={unfollowConfirmOpen}
-            title={
-              selectedPlaylist.role === 'owned'
-                ? 'Remove playlist from library?'
-                : 'Unfollow playlist?'
-            }
-            description={
-              selectedPlaylist.role === 'owned'
-                ? `Spotify removes “${selectedPlaylist.name}” from your library by unfollowing it. You can recover recently deleted playlists from your Spotify account page.`
-                : `“${selectedPlaylist.name}” will be removed from your saved playlists.`
-            }
-            confirmLabel={
-              selectedPlaylist.role === 'owned'
-                ? 'Remove Playlist'
-                : 'Unfollow'
-            }
+            open={deleteConfirmOpen}
+            title="Delete local playlist?"
+            description={`“${activePlaylist.name}” will be removed from your local library. Linked Spotify or YouTube playlists will NOT be deleted remotely.`}
+            confirmLabel="Delete Local Playlist"
             destructive
             isBusy={isMutating}
-            onCancel={() => setUnfollowConfirmOpen(false)}
-            onConfirm={() => void handleConfirmUnfollow()}
+            onCancel={() => setDeleteConfirmOpen(false)}
+            onConfirm={() => void handleConfirmDelete()}
           />
+
+          <YouTubeSyncModal
+            open={youtubeSyncModal.open}
+            initialDirection={youtubeSyncModal.direction}
+            playlist={activePlaylist}
+            youtubeAuth={youtubeAuth}
+            youtubePlaylists={remoteYouTubePlaylists}
+            onClose={() =>
+              setYoutubeSyncModal((prev) => ({ ...prev, open: false }))
+            }
+            onSyncCompleted={async (updated, nextQuota) => {
+              if (nextQuota) setQuotaStatus(nextQuota);
+              if (updated) {
+                setActivePlaylist(updated);
+              } else {
+                await loadActivePlaylist(activePlaylist.id);
+              }
+              await refreshLocalLibrary(activePlaylist.id);
+              await refreshYouTubeStatus();
+            }}
+          />
+
+          {spotifyService && spotifyUser && (
+            <SpotifySyncModal
+              open={spotifySyncModal.open}
+              initialDirection={spotifySyncModal.direction}
+              playlist={activePlaylist}
+              spotifyService={spotifyService}
+              spotifyUser={spotifyUser}
+              spotifyPlaylists={remoteSpotifyPlaylists}
+              onClose={() =>
+                setSpotifySyncModal((prev) => ({ ...prev, open: false }))
+              }
+              onSyncCompleted={async (updated) => {
+                setActivePlaylist(updated);
+                await refreshLocalLibrary(updated.id);
+                pushToast('success', 'Spotify sync completed');
+              }}
+            />
+          )}
         </>
       )}
 
@@ -854,18 +1199,31 @@ export function App() {
         open={playlistModal !== null}
         mode={playlistModal ?? 'create'}
         initialValues={
-          playlistModal === 'edit' && selectedPlaylist
+          playlistModal === 'edit' && activePlaylist
             ? {
-                name: selectedPlaylist.name,
-                description: selectedPlaylist.description,
-                isPublic: selectedPlaylist.public,
-                collaborative: selectedPlaylist.collaborative,
+                name: activePlaylist.name,
+                description: activePlaylist.description,
+                visibility: activePlaylist.visibility,
               }
             : undefined
         }
         isSubmitting={isMutating}
         onClose={() => setPlaylistModal(null)}
         onSubmit={handleSavePlaylistForm}
+      />
+
+      <PinTrackBindingModal
+        track={pinTrackTarget}
+        spotifyConnected={Boolean(spotifyService)}
+        youtubeConnected={Boolean(youtubeAuth?.connected)}
+        onClose={() => setPinTrackTarget(null)}
+        onPinYouTube={handlePinYouTubeBinding}
+        onSearchSpotify={
+          spotifyService
+            ? (q) => spotifyService.searchTracks(q, 0)
+            : undefined
+        }
+        onPinSpotify={handlePinSpotifyBinding}
       />
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />

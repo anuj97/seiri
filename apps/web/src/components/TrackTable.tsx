@@ -5,11 +5,10 @@ import {
   ArrowUpDown,
   Check,
   Clock,
-  ExternalLink,
   FolderInput,
   GripVertical,
+  Link2,
   ListMusic,
-  Lock,
   Music2,
   Plus,
   RotateCcw,
@@ -18,36 +17,33 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import {
-  filterTracks,
-  formatAddedDate,
-  formatDuration,
-  sortTracks,
-} from '../lib/playlistUtils';
+import { formatAddedDate, formatDuration } from '../lib/playlistUtils';
 import type {
-  ManagedTrackItem,
-  PlaylistSummary,
+  CanonicalTrack,
+  HydratedLocalPlaylist,
+  HydratedLocalTrackEntry,
   SortDirection,
   SortField,
 } from '../types/playlist';
 
 interface TrackTableProps {
-  playlist: PlaylistSummary;
-  tracks: ManagedTrackItem[];
+  playlist: HydratedLocalPlaylist;
   isLoading: boolean;
-  loadProgress: { loaded: number; total: number } | null;
-  tracksError: { status?: number; title: string; detail: string } | null;
-  selectedRowKeys: Set<string>;
+  selectedEntryIds: Set<string>;
   isMutating: boolean;
-  onToggleSelectRow: (rowKey: string, shiftKey: boolean, visibleKeys: string[]) => void;
-  onSelectAllVisible: (visibleKeys: string[]) => void;
+  onToggleSelectRow: (
+    entryId: string,
+    shiftKey: boolean,
+    visibleIds: string[],
+  ) => void;
+  onSelectAllVisible: (visibleIds: string[]) => void;
   onClearSelection: () => void;
-  onRemoveRows: (rowKeys: Set<string>) => void;
-  onReorderTrack: (fromIndex: number, toIndex: number) => void;
-  onCommitOrder: (orderedUris: string[]) => void;
+  onRemoveEntries: (entryIds: string[]) => void;
+  onReorderEntry: (fromIndex: number, toIndex: number) => void;
+  onCommitLocalOrder: (orderedEntryIds: string[]) => void;
   onOpenTransferModal: () => void;
   onOpenAddTracks: () => void;
-  onRetryLoad: () => void;
+  onInspectTrackBindings: (track: CanonicalTrack) => void;
 }
 
 const SORT_OPTIONS: Array<{ value: SortField; label: string }> = [
@@ -59,23 +55,61 @@ const SORT_OPTIONS: Array<{ value: SortField; label: string }> = [
   { value: 'addedAt', label: 'Date added' },
 ];
 
+function sortLocalEntries(
+  items: readonly HydratedLocalTrackEntry[],
+  field: SortField,
+  direction: SortDirection,
+): HydratedLocalTrackEntry[] {
+  const mult = direction === 'asc' ? 1 : -1;
+  return [...items].sort((a, b) => {
+    let cmp = 0;
+    switch (field) {
+      case 'position':
+        cmp = a.position - b.position;
+        break;
+      case 'name':
+        cmp = a.track.title.localeCompare(b.track.title, undefined, {
+          sensitivity: 'base',
+        });
+        break;
+      case 'artist':
+        cmp = a.track.artists
+          .join(', ')
+          .localeCompare(b.track.artists.join(', '), undefined, {
+            sensitivity: 'base',
+          });
+        break;
+      case 'album':
+        cmp = a.track.album.localeCompare(b.track.album, undefined, {
+          sensitivity: 'base',
+        });
+        break;
+      case 'duration':
+        cmp = a.track.durationMs - b.track.durationMs;
+        break;
+      case 'addedAt':
+        cmp = (Date.parse(a.addedAt) || 0) - (Date.parse(b.addedAt) || 0);
+        break;
+    }
+    if (cmp !== 0) return cmp * mult;
+    return a.position - b.position;
+  });
+}
+
 export function TrackTable({
   playlist,
-  tracks,
   isLoading,
-  loadProgress,
-  tracksError,
-  selectedRowKeys,
+  selectedEntryIds,
   isMutating,
   onToggleSelectRow,
   onSelectAllVisible,
   onClearSelection,
-  onRemoveRows,
-  onReorderTrack,
-  onCommitOrder,
+  onRemoveEntries,
+  onReorderEntry,
+  onCommitLocalOrder,
   onOpenTransferModal,
   onOpenAddTracks,
-  onRetryLoad,
+  onInspectTrackBindings,
 }: TrackTableProps) {
   const [filterQuery, setFilterQuery] = useState('');
   const [sortField, setSortField] = useState<SortField>('position');
@@ -91,41 +125,41 @@ export function TrackTable({
     if (sortDirection !== 'asc') setSortDirection('asc');
   }
 
+  const items = playlist.hydratedItems;
+
   const sortedAll = useMemo(
-    () => sortTracks(tracks, sortField, sortDirection),
-    [tracks, sortField, sortDirection],
+    () => sortLocalEntries(items, sortField, sortDirection),
+    [items, sortField, sortDirection],
   );
 
-  const visibleTracks = useMemo(
-    () => filterTracks(sortedAll, filterQuery),
-    [sortedAll, filterQuery],
-  );
+  const visibleItems = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    if (!q) return sortedAll;
+    return sortedAll.filter(
+      (entry) =>
+        entry.track.title.toLowerCase().includes(q) ||
+        entry.track.artists.some((a) => a.toLowerCase().includes(q)) ||
+        entry.track.album.toLowerCase().includes(q),
+    );
+  }, [sortedAll, filterQuery]);
 
-  const visibleKeys = useMemo(
-    () => visibleTracks.map((item) => item.rowKey),
-    [visibleTracks],
+  const visibleIds = useMemo(
+    () => visibleItems.map((entry) => entry.entryId),
+    [visibleItems],
   );
 
   const allVisibleSelected =
-    visibleTracks.length > 0 &&
-    visibleTracks.every((item) => selectedRowKeys.has(item.rowKey));
+    visibleItems.length > 0 &&
+    visibleItems.every((entry) => selectedEntryIds.has(entry.entryId));
 
   const isCustomOrder = sortField === 'position' && sortDirection === 'asc';
   const canDragReorder =
-    playlist.canEdit &&
-    isCustomOrder &&
-    filterQuery.trim() === '' &&
-    !isMutating;
+    isCustomOrder && filterQuery.trim() === '' && !isMutating;
 
   const hasOrderChanged = useMemo(() => {
     if (isCustomOrder) return false;
-    return sortedAll.some((item, idx) => item.position !== idx);
+    return sortedAll.some((entry, idx) => entry.position !== idx);
   }, [isCustomOrder, sortedAll]);
-
-  const hasLocalFiles = useMemo(
-    () => tracks.some((item) => item.isLocal),
-    [tracks],
-  );
 
   const handleHeaderSort = (field: SortField) => {
     if (sortField === field) {
@@ -136,30 +170,37 @@ export function TrackTable({
     }
   };
 
-  const handleDragStart = (event: DragEvent<HTMLTableRowElement>, position: number) => {
+  const handleDragStart = (
+    event: DragEvent<HTMLTableRowElement>,
+    position: number,
+  ) => {
     if (!canDragReorder) return;
     setDragFromIndex(position);
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', String(position));
   };
 
-  const handleDragOver = (event: DragEvent<HTMLTableRowElement>, position: number) => {
+  const handleDragOver = (
+    event: DragEvent<HTMLTableRowElement>,
+    position: number,
+  ) => {
     if (!canDragReorder || dragFromIndex === null) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
-    if (dragOverIndex !== position) {
-      setDragOverIndex(position);
-    }
+    if (dragOverIndex !== position) setDragOverIndex(position);
   };
 
-  const handleDrop = (event: DragEvent<HTMLTableRowElement>, targetPosition: number) => {
+  const handleDrop = (
+    event: DragEvent<HTMLTableRowElement>,
+    targetPosition: number,
+  ) => {
     event.preventDefault();
     if (!canDragReorder || dragFromIndex === null) return;
     const from = dragFromIndex;
     setDragFromIndex(null);
     setDragOverIndex(null);
     if (from !== targetPosition) {
-      onReorderTrack(from, targetPosition);
+      onReorderEntry(from, targetPosition);
     }
   };
 
@@ -170,91 +211,24 @@ export function TrackTable({
 
   const handleRowCheckboxClick = (
     event: MouseEvent<HTMLButtonElement>,
-    rowKey: string,
+    entryId: string,
   ) => {
     event.stopPropagation();
-    onToggleSelectRow(rowKey, event.shiftKey, visibleKeys);
+    onToggleSelectRow(entryId, event.shiftKey, visibleIds);
   };
 
-  // Loading state
-  if (isLoading && tracks.length === 0) {
-    const pct =
-      loadProgress && loadProgress.total > 0
-        ? Math.min(100, Math.round((loadProgress.loaded / loadProgress.total) * 100))
-        : null;
-
+  if (isLoading && items.length === 0) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
-        <div className="w-10 h-10 rounded-full border-2 border-[#1ed760]/25 border-t-[#1ed760] animate-spin mb-4" />
-        <p className="text-sm font-medium text-zinc-200">
-          Loading playlist tracks…
+        <div className="w-9 h-9 rounded-full border-2 border-[#1ed760]/25 border-t-[#1ed760] animate-spin mb-3" />
+        <p className="text-xs font-medium text-zinc-300">
+          Loading local playlist…
         </p>
-        {loadProgress && loadProgress.total > 0 && (
-          <div className="mt-3 w-56 space-y-1.5">
-            <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-              <div
-                className="h-full bg-[#1ed760] transition-all duration-200"
-                style={{ width: `${pct ?? 0}%` }}
-              />
-            </div>
-            <p className="text-[11px] font-mono text-zinc-400 tabular-nums">
-              {loadProgress.loaded.toLocaleString()} /{' '}
-              {loadProgress.total.toLocaleString()} tracks
-            </p>
-          </div>
-        )}
       </div>
     );
   }
 
-  // Error state (including tailored Spotify 2026 403 explanation for followed playlists)
-  if (tracksError) {
-    const isForbiddenFollowed =
-      tracksError.status === 403 && !playlist.canEdit;
-
-    return (
-      <div className="flex-1 flex items-center justify-center p-8">
-        <div className="max-w-md w-full rounded-2xl bg-[#12151b] border border-white/[0.08] p-6 text-center space-y-3">
-          <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-400/25 text-amber-300 flex items-center justify-center mx-auto">
-            <Lock className="w-5 h-5" />
-          </div>
-          <h3 className="text-base font-semibold text-white">
-            {isForbiddenFollowed
-              ? 'Tracks restricted by Spotify Development Mode'
-              : tracksError.title}
-          </h3>
-          <p className="text-xs text-zinc-400 leading-relaxed">
-            {isForbiddenFollowed
-              ? 'In Spotify’s 2026 Web API, Development Mode apps can only inspect track lists for playlists you own or collaborate on. Public or editorial playlists owned by other accounts return 403 Forbidden.'
-              : tracksError.detail}
-          </p>
-          <div className="pt-2 flex items-center justify-center gap-2">
-            <a
-              href={playlist.externalUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-white transition-colors"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              Open in Spotify
-            </a>
-            {!isForbiddenFollowed && (
-              <button
-                type="button"
-                onClick={onRetryLoad}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1ed760] hover:bg-[#22e668] text-zinc-950 font-semibold text-xs transition-colors cursor-pointer"
-              >
-                Retry
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Empty playlist state
-  if (tracks.length === 0) {
+  if (items.length === 0) {
     return (
       <div className="flex-1 flex items-center justify-center p-8">
         <div className="max-w-sm text-center space-y-3">
@@ -262,22 +236,20 @@ export function TrackTable({
             <ListMusic className="w-6 h-6" />
           </div>
           <h3 className="text-base font-semibold text-white">
-            This playlist is empty
+            This local playlist is empty
           </h3>
           <p className="text-xs text-zinc-400 leading-relaxed">
-            Search the Spotify catalog or paste track URLs and URIs to start
-            building this playlist.
+            Add tracks from Spotify search, enter songs manually, or pull from a
+            linked Spotify or YouTube playlist above.
           </p>
-          {playlist.canEdit && (
-            <button
-              type="button"
-              onClick={onOpenAddTracks}
-              className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1ed760] hover:bg-[#22e668] text-zinc-950 font-semibold text-xs transition-colors cursor-pointer"
-            >
-              <Plus className="w-4 h-4 stroke-[2.5]" />
-              Add Tracks
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onOpenAddTracks}
+            className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1ed760] hover:bg-[#22e668] text-zinc-950 font-semibold text-xs transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            Add Tracks
+          </button>
         </div>
       </div>
     );
@@ -286,7 +258,7 @@ export function TrackTable({
   return (
     <div className="flex-1 flex flex-col min-h-0">
       {/* Toolbar */}
-      <div className="px-6 py-3 border-b border-white/[0.06] bg-[#0d1015] flex flex-wrap items-center justify-between gap-3">
+      <div className="px-6 py-2.5 border-b border-white/[0.06] bg-[#0d1015] flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[220px]">
           <div className="relative flex-1 max-w-xs">
             <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -317,8 +289,7 @@ export function TrackTable({
               id="track-sort"
               value={sortField}
               onChange={(e) => {
-                const next = e.target.value as SortField;
-                setSortField(next);
+                setSortField(e.target.value as SortField);
                 setSortDirection('asc');
               }}
               className="px-2.5 py-1.5 rounded-lg bg-[#0b0d10] border border-white/[0.08] text-xs text-zinc-200 focus:outline-none focus:border-[#1ed760]/60 cursor-pointer"
@@ -335,11 +306,7 @@ export function TrackTable({
               onClick={() =>
                 setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'))
               }
-              title={
-                sortDirection === 'asc'
-                  ? 'Ascending order (click to flip)'
-                  : 'Descending order (click to flip)'
-              }
+              title="Toggle sort direction"
               className="p-1.5 rounded-lg bg-[#0b0d10] hover:bg-white/[0.08] border border-white/[0.08] text-zinc-300 transition-colors cursor-pointer"
             >
               {sortDirection === 'asc' ? (
@@ -351,9 +318,8 @@ export function TrackTable({
           </div>
         </div>
 
-        {/* Right contextual controls */}
         <div className="flex items-center gap-2">
-          {hasOrderChanged && playlist.canEdit && (
+          {hasOrderChanged && (
             <>
               <button
                 type="button"
@@ -361,33 +327,28 @@ export function TrackTable({
                   setSortField('position');
                   setSortDirection('asc');
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] text-xs text-zinc-300 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] text-xs text-zinc-300 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Reset view
               </button>
               <button
                 type="button"
-                disabled={isMutating || hasLocalFiles}
-                title={
-                  hasLocalFiles
-                    ? 'Spotify Web API cannot rewrite playlists containing local files'
-                    : 'Persist this sorted order to your Spotify playlist'
-                }
+                disabled={isMutating}
                 onClick={() => {
-                  onCommitOrder(sortedAll.map((item) => item.uri));
+                  onCommitLocalOrder(sortedAll.map((entry) => entry.entryId));
                   setSortField('position');
                   setSortDirection('asc');
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1ed760] hover:bg-[#22e668] disabled:opacity-40 text-zinc-950 font-semibold text-xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1ed760] hover:bg-[#22e668] disabled:opacity-40 text-zinc-950 font-semibold text-xs cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                Save Order to Spotify
+                Save Local Order
               </button>
             </>
           )}
 
-          {canDragReorder && selectedRowKeys.size === 0 && (
+          {canDragReorder && selectedEntryIds.size === 0 && (
             <span className="hidden xl:inline-flex items-center gap-1.5 text-[11px] text-zinc-500">
               <GripVertical className="w-3.5 h-3.5" />
               Drag rows to reorder
@@ -397,12 +358,12 @@ export function TrackTable({
       </div>
 
       {/* Bulk Selection Bar */}
-      {selectedRowKeys.size > 0 && (
+      {selectedEntryIds.size > 0 && (
         <div className="px-6 py-2.5 bg-[#1ed760]/10 border-b border-[#1ed760]/25 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 text-xs">
             <span className="font-semibold text-[#1ed760] tabular-nums">
-              {selectedRowKeys.size}{' '}
-              {selectedRowKeys.size === 1 ? 'track' : 'tracks'} selected
+              {selectedEntryIds.size}{' '}
+              {selectedEntryIds.size === 1 ? 'track' : 'tracks'} selected
             </span>
             <button
               type="button"
@@ -418,30 +379,28 @@ export function TrackTable({
               type="button"
               onClick={onOpenTransferModal}
               disabled={isMutating}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white cursor-pointer"
             >
               <FolderInput className="w-3.5 h-3.5" />
               Copy / Move to Playlist…
             </button>
 
-            {playlist.canEdit && (
-              <button
-                type="button"
-                onClick={() => onRemoveRows(selectedRowKeys)}
-                disabled={isMutating}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-xs font-medium text-rose-200 transition-colors cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Remove Selected
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => onRemoveEntries(Array.from(selectedEntryIds))}
+              disabled={isMutating}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-xs font-medium text-rose-200 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Remove Selected
+            </button>
           </div>
         </div>
       )}
 
       {/* Table */}
       <div className="flex-1 overflow-auto">
-        {visibleTracks.length === 0 ? (
+        {visibleItems.length === 0 ? (
           <div className="py-16 text-center text-xs text-zinc-400">
             No tracks match <span className="text-white">“{filterQuery}”</span>.
           </div>
@@ -460,7 +419,7 @@ export function TrackTable({
                     onClick={() =>
                       allVisibleSelected
                         ? onClearSelection()
-                        : onSelectAllVisible(visibleKeys)
+                        : onSelectAllVisible(visibleIds)
                     }
                     className={`w-4 h-4 rounded border flex items-center justify-center transition-colors cursor-pointer ${
                       allVisibleSelected
@@ -468,7 +427,9 @@ export function TrackTable({
                         : 'border-zinc-600 hover:border-zinc-400'
                     }`}
                   >
-                    {allVisibleSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                    {allVisibleSelected && (
+                      <Check className="w-3 h-3 stroke-[3]" />
+                    )}
                   </button>
                 </th>
                 <th className="w-12 px-2 py-2.5 font-mono">#</th>
@@ -476,7 +437,7 @@ export function TrackTable({
                   <button
                     type="button"
                     onClick={() => handleHeaderSort('name')}
-                    className="inline-flex items-center gap-1 hover:text-zinc-200 transition-colors cursor-pointer uppercase"
+                    className="inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer uppercase"
                   >
                     Title
                     <ArrowUpDown className="w-3 h-3 opacity-60" />
@@ -486,17 +447,18 @@ export function TrackTable({
                   <button
                     type="button"
                     onClick={() => handleHeaderSort('album')}
-                    className="inline-flex items-center gap-1 hover:text-zinc-200 transition-colors cursor-pointer uppercase"
+                    className="inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer uppercase"
                   >
                     Album
                     <ArrowUpDown className="w-3 h-3 opacity-60" />
                   </button>
                 </th>
-                <th className="hidden lg:table-cell w-32 px-3 py-2.5">
+                <th className="w-24 px-2 py-2.5">Links</th>
+                <th className="hidden xl:table-cell w-28 px-3 py-2.5">
                   <button
                     type="button"
                     onClick={() => handleHeaderSort('addedAt')}
-                    className="inline-flex items-center gap-1 hover:text-zinc-200 transition-colors cursor-pointer uppercase"
+                    className="inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer uppercase"
                   >
                     Added
                     <ArrowUpDown className="w-3 h-3 opacity-60" />
@@ -506,7 +468,7 @@ export function TrackTable({
                   <button
                     type="button"
                     onClick={() => handleHeaderSort('duration')}
-                    className="inline-flex items-center gap-1 hover:text-zinc-200 transition-colors cursor-pointer ml-auto"
+                    className="inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer ml-auto"
                     title="Sort by duration"
                   >
                     <Clock className="w-3.5 h-3.5" />
@@ -516,37 +478,35 @@ export function TrackTable({
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.04] text-sm">
-              {visibleTracks.map((track) => {
-                const isSelected = selectedRowKeys.has(track.rowKey);
+              {visibleItems.map((entry) => {
+                const { track } = entry;
+                const isSelected = selectedEntryIds.has(entry.entryId);
                 const isDragTarget =
-                  dragOverIndex === track.position &&
+                  dragOverIndex === entry.position &&
                   dragFromIndex !== null &&
-                  dragFromIndex !== track.position;
+                  dragFromIndex !== entry.position;
 
                 return (
                   <tr
-                    key={track.rowKey}
+                    key={entry.entryId}
                     draggable={canDragReorder}
-                    onDragStart={(e) => handleDragStart(e, track.position)}
-                    onDragOver={(e) => handleDragOver(e, track.position)}
-                    onDrop={(e) => handleDrop(e, track.position)}
+                    onDragStart={(e) => handleDragStart(e, entry.position)}
+                    onDragOver={(e) => handleDragOver(e, entry.position)}
+                    onDrop={(e) => handleDrop(e, entry.position)}
                     onDragEnd={handleDragEnd}
                     className={`group transition-colors ${
                       isSelected
                         ? 'bg-[#1ed760]/[0.08]'
                         : 'hover:bg-white/[0.03]'
-                    } ${
-                      dragFromIndex === track.position ? 'opacity-40' : ''
-                    } ${
+                    } ${dragFromIndex === entry.position ? 'opacity-40' : ''} ${
                       isDragTarget ? 'ring-2 ring-inset ring-[#1ed760]/70' : ''
                     }`}
                   >
-                    {/* Checkbox */}
                     <td className="pl-4 pr-1 py-2.5 align-middle">
                       <button
                         type="button"
-                        aria-label={`Select ${track.name}`}
-                        onClick={(e) => handleRowCheckboxClick(e, track.rowKey)}
+                        aria-label={`Select ${track.title}`}
+                        onClick={(e) => handleRowCheckboxClick(e, entry.entryId)}
                         className={`w-4 h-4 rounded border flex items-center justify-center transition-colors cursor-pointer ${
                           isSelected
                             ? 'bg-[#1ed760] border-[#1ed760] text-zinc-950'
@@ -557,22 +517,20 @@ export function TrackTable({
                       </button>
                     </td>
 
-                    {/* Position & drag grip */}
                     <td className="px-2 py-2.5 align-middle font-mono text-xs text-zinc-500 tabular-nums">
                       <div className="flex items-center gap-1">
                         {canDragReorder && (
                           <GripVertical className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-400 cursor-grab active:cursor-grabbing shrink-0" />
                         )}
-                        <span>{track.position + 1}</span>
+                        <span>{entry.position + 1}</span>
                       </div>
                     </td>
 
-                    {/* Track Title + Cover + Artists */}
-                    <td className="px-3 py-2.5 align-middle max-w-[340px]">
+                    <td className="px-3 py-2.5 align-middle max-w-[320px]">
                       <div className="flex items-center gap-3 min-w-0">
-                        {track.albumImage ? (
+                        {track.artworkUrl ? (
                           <img
-                            src={track.albumImage}
+                            src={track.artworkUrl}
                             alt=""
                             loading="lazy"
                             className="w-10 h-10 rounded-md object-cover bg-zinc-900 shrink-0 ring-1 ring-white/10"
@@ -582,28 +540,14 @@ export function TrackTable({
                             <Music2 className="w-4 h-4" />
                           </div>
                         )}
-
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="text-[13px] font-medium text-zinc-100 truncate">
-                              {track.name}
+                              {track.title}
                             </span>
                             {track.explicit && (
-                              <span
-                                title="Explicit"
-                                className="px-1 py-0.2 rounded text-[9px] font-bold bg-zinc-700/80 text-zinc-300 shrink-0"
-                              >
+                              <span className="px-1 rounded text-[9px] font-bold bg-zinc-700/80 text-zinc-300 shrink-0">
                                 E
-                              </span>
-                            )}
-                            {track.isLocal && (
-                              <span className="px-1.5 py-0.2 rounded text-[9px] font-medium bg-amber-500/20 text-amber-300 shrink-0">
-                                Local
-                              </span>
-                            )}
-                            {track.isEpisode && (
-                              <span className="px-1.5 py-0.2 rounded text-[9px] font-medium bg-sky-500/20 text-sky-300 shrink-0">
-                                Podcast
                               </span>
                             )}
                           </div>
@@ -614,33 +558,61 @@ export function TrackTable({
                       </div>
                     </td>
 
-                    {/* Album */}
-                    <td className="hidden md:table-cell px-3 py-2.5 align-middle max-w-[220px]">
+                    <td className="hidden md:table-cell px-3 py-2.5 align-middle max-w-[200px]">
                       <span className="text-xs text-zinc-400 truncate block">
-                        {track.albumName}
+                        {track.album || '—'}
                       </span>
                     </td>
 
-                    {/* Added date */}
-                    <td className="hidden lg:table-cell px-3 py-2.5 align-middle text-xs text-zinc-500 whitespace-nowrap tabular-nums">
-                      {formatAddedDate(track.addedAt)}
+                    {/* Cross-platform binding badges */}
+                    <td className="px-2 py-2.5 align-middle">
+                      <button
+                        type="button"
+                        onClick={() => onInspectTrackBindings(track)}
+                        title="Inspect or pin Spotify & YouTube track bindings"
+                        className="inline-flex items-center gap-1 cursor-pointer group/link"
+                      >
+                        <span
+                          className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border transition-colors ${
+                            track.spotify
+                              ? 'bg-[#1ed760]/15 border-[#1ed760]/30 text-[#1ed760]'
+                              : 'bg-white/[0.03] border-white/[0.08] text-zinc-600 group-hover/link:text-zinc-300'
+                          }`}
+                        >
+                          SP
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border transition-colors ${
+                            track.youtube
+                              ? 'bg-rose-500/15 border-rose-400/35 text-rose-300'
+                              : 'bg-white/[0.03] border-white/[0.08] text-zinc-600 group-hover/link:text-zinc-300'
+                          }`}
+                        >
+                          YT
+                        </span>
+                      </button>
                     </td>
 
-                    {/* Duration */}
+                    <td className="hidden xl:table-cell px-3 py-2.5 align-middle text-xs text-zinc-500 whitespace-nowrap tabular-nums">
+                      {formatAddedDate(entry.addedAt)}
+                    </td>
+
                     <td className="px-3 py-2.5 align-middle text-right font-mono text-xs text-zinc-400 tabular-nums">
                       {formatDuration(track.durationMs)}
                     </td>
 
-                    {/* Quick row actions */}
                     <td className="pr-4 pl-2 py-2.5 align-middle text-right">
                       <div className="inline-flex items-center justify-end gap-0.5 opacity-60 group-hover:opacity-100 transition-opacity">
                         {canDragReorder && (
                           <>
                             <button
                               type="button"
-                              disabled={track.position === 0}
+                              disabled={entry.position === 0}
                               onClick={() =>
-                                onReorderTrack(track.position, track.position - 1)
+                                onReorderEntry(
+                                  entry.position,
+                                  entry.position - 1,
+                                )
                               }
                               title="Move track up"
                               className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 hover:text-white disabled:opacity-25 cursor-pointer disabled:cursor-default"
@@ -649,9 +621,12 @@ export function TrackTable({
                             </button>
                             <button
                               type="button"
-                              disabled={track.position === tracks.length - 1}
+                              disabled={entry.position === items.length - 1}
                               onClick={() =>
-                                onReorderTrack(track.position, track.position + 1)
+                                onReorderEntry(
+                                  entry.position,
+                                  entry.position + 1,
+                                )
                               }
                               title="Move track down"
                               className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 hover:text-white disabled:opacity-25 cursor-pointer disabled:cursor-default"
@@ -661,29 +636,24 @@ export function TrackTable({
                           </>
                         )}
 
-                        {track.externalUrl && (
-                          <a
-                            href={track.externalUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            title="Open track in Spotify"
-                            className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 hover:text-white"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => onInspectTrackBindings(track)}
+                          title="Edit track platform links"
+                          className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                        </button>
 
-                        {playlist.canEdit && (
-                          <button
-                            type="button"
-                            disabled={isMutating}
-                            onClick={() => onRemoveRows(new Set([track.rowKey]))}
-                            title="Remove from playlist"
-                            className="p-1.5 rounded-md hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={isMutating}
+                          onClick={() => onRemoveEntries([entry.entryId])}
+                          title="Remove from local playlist"
+                          className="p-1.5 rounded-md hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </td>
                   </tr>

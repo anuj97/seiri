@@ -1,31 +1,57 @@
 import { useMemo, useState } from 'react';
 import {
+  Download,
   Globe,
   Lock,
   Music2,
   Plus,
   Search,
-  Users,
   X,
 } from 'lucide-react';
-import type { PlaylistFilter, PlaylistSummary } from '../types/playlist';
+import { YouTubeIcon } from './YouTubeIcon';
+import type {
+  LocalPlaylistSummary,
+  ProviderSyncState,
+} from '../types/playlist';
+
+type LocalSidebarFilter = 'all' | 'spotify' | 'youtube' | 'unsynced';
 
 interface PlaylistSidebarProps {
-  playlists: PlaylistSummary[];
+  playlists: LocalPlaylistSummary[];
   selectedPlaylistId: string | null;
   isLoading: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onSelectPlaylist: (playlistId: string) => void;
   onCreateNew: () => void;
+  onImportSpotify: () => void;
+  onImportYouTube: () => void;
 }
 
-const FILTER_TABS: Array<{ id: PlaylistFilter; label: string }> = [
+const FILTER_TABS: Array<{ id: LocalSidebarFilter; label: string }> = [
   { id: 'all', label: 'All' },
-  { id: 'owned', label: 'Mine' },
-  { id: 'collaborative', label: 'Collab' },
-  { id: 'followed', label: 'Followed' },
+  { id: 'spotify', label: 'Spotify' },
+  { id: 'youtube', label: 'YouTube' },
+  { id: 'unsynced', label: 'Pending' },
 ];
+
+function syncBadgeClasses(
+  state: ProviderSyncState,
+  provider: 'spotify' | 'youtube',
+): string {
+  if (state === 'paused-quota') {
+    return 'bg-amber-500/20 text-amber-300 border-amber-400/40';
+  }
+  if (state === 'local-ahead') {
+    return 'bg-amber-500/15 text-amber-200 border-amber-400/30';
+  }
+  if (state === 'in-sync') {
+    return provider === 'spotify'
+      ? 'bg-[#1ed760]/15 text-[#1ed760] border-[#1ed760]/30'
+      : 'bg-rose-500/15 text-rose-300 border-rose-400/30';
+  }
+  return 'bg-white/[0.04] text-zinc-500 border-white/[0.06]';
+}
 
 export function PlaylistSidebar({
   playlists,
@@ -35,28 +61,44 @@ export function PlaylistSidebar({
   onCloseMobile,
   onSelectPlaylist,
   onCreateNew,
+  onImportSpotify,
+  onImportYouTube,
 }: PlaylistSidebarProps) {
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<PlaylistFilter>('all');
+  const [filter, setFilter] = useState<LocalSidebarFilter>('all');
 
-  const counts = useMemo(() => {
-    return {
+  const counts = useMemo(
+    () => ({
       all: playlists.length,
-      owned: playlists.filter((p) => p.role === 'owned').length,
-      collaborative: playlists.filter((p) => p.role === 'collaborative').length,
-      followed: playlists.filter((p) => p.role === 'followed').length,
-    };
-  }, [playlists]);
+      spotify: playlists.filter((p) => Boolean(p.links.spotify)).length,
+      youtube: playlists.filter((p) => Boolean(p.links.youtube)).length,
+      unsynced: playlists.filter(
+        (p) =>
+          p.spotifySyncState === 'local-ahead' ||
+          p.youtubeSyncState === 'local-ahead' ||
+          p.hasPausedCheckpoint,
+      ).length,
+    }),
+    [playlists],
+  );
 
   const filteredPlaylists = useMemo(() => {
     const q = search.trim().toLowerCase();
     return playlists.filter((pl) => {
-      if (filter !== 'all' && pl.role !== filter) return false;
+      if (filter === 'spotify' && !pl.links.spotify) return false;
+      if (filter === 'youtube' && !pl.links.youtube) return false;
+      if (
+        filter === 'unsynced' &&
+        pl.spotifySyncState !== 'local-ahead' &&
+        pl.youtubeSyncState !== 'local-ahead' &&
+        !pl.hasPausedCheckpoint
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         pl.name.toLowerCase().includes(q) ||
-        pl.description.toLowerCase().includes(q) ||
-        pl.ownerName.toLowerCase().includes(q)
+        pl.description.toLowerCase().includes(q)
       );
     });
   }, [playlists, search, filter]);
@@ -67,21 +109,20 @@ export function PlaylistSidebar({
   );
 
   const sidebarBody = (
-    <aside className="w-[304px] h-full bg-[#0e1116] border-r border-white/[0.07] flex flex-col shrink-0">
-      {/* Top Action + Search */}
-      <div className="p-3.5 space-y-3 border-b border-white/[0.06]">
+    <aside className="w-[312px] h-full bg-[#0e1116] border-r border-white/[0.07] flex flex-col shrink-0">
+      <div className="p-3.5 space-y-2.5 border-b border-white/[0.06]">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-            Your Library
+            Local Library
           </h2>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={onCreateNew}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1ed760] hover:bg-[#22e668] text-zinc-950 font-semibold text-xs transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1ed760] hover:bg-[#22e668] text-zinc-950 font-semibold text-xs transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-              New Playlist
+              New
             </button>
             <button
               type="button"
@@ -94,13 +135,34 @@ export function PlaylistSidebar({
           </div>
         </div>
 
+        {/* Import Quick Triggers */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={onImportSpotify}
+            className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-[#1ed760]/10 hover:bg-[#1ed760]/20 border border-[#1ed760]/25 text-[11px] font-medium text-[#1ed760] transition-colors cursor-pointer"
+          >
+            <Download className="w-3 h-3" />
+            Import Spotify
+          </button>
+          <button
+            type="button"
+            onClick={onImportYouTube}
+            className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[11px] font-medium text-rose-300 transition-colors cursor-pointer"
+          >
+            <YouTubeIcon className="w-3.5 h-3.5" />
+            Import YouTube
+          </button>
+        </div>
+
+        {/* Search */}
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter playlists…"
+            placeholder="Filter local playlists…"
             className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[#0b0d10] border border-white/[0.08] focus:border-[#1ed760]/60 focus:outline-none text-xs text-zinc-100 placeholder:text-zinc-500 transition-colors"
           />
           {search && (
@@ -115,6 +177,7 @@ export function PlaylistSidebar({
           )}
         </div>
 
+        {/* Filter pills */}
         <div className="flex items-center gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.05]">
           {FILTER_TABS.map((tab) => {
             const active = filter === tab.id;
@@ -143,7 +206,7 @@ export function PlaylistSidebar({
       <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
         {isLoading && playlists.length === 0 ? (
           <div className="space-y-2 p-1.5">
-            {Array.from({ length: 7 }).map((_, idx) => (
+            {Array.from({ length: 5 }).map((_, idx) => (
               <div
                 key={idx}
                 className="flex items-center gap-3 p-2 rounded-xl bg-white/[0.02] animate-pulse"
@@ -160,19 +223,19 @@ export function PlaylistSidebar({
           <div className="px-4 py-10 text-center">
             <Music2 className="w-7 h-7 text-zinc-600 mx-auto mb-2" />
             <p className="text-xs font-medium text-zinc-300">
-              No playlists match
+              {playlists.length === 0
+                ? 'Your local library is empty'
+                : 'No playlists match'}
             </p>
             <p className="text-[11px] text-zinc-500 mt-1">
-              {search
-                ? 'Try clearing your filter or search term.'
-                : 'Create your first playlist to start curating.'}
+              {playlists.length === 0
+                ? 'Create a local playlist or import from Spotify or YouTube.'
+                : 'Try clearing your filter or search term.'}
             </p>
           </div>
         ) : (
           filteredPlaylists.map((playlist) => {
             const isSelected = playlist.id === selectedPlaylistId;
-            const cover = playlist.images[0]?.url;
-
             return (
               <button
                 key={playlist.id}
@@ -191,9 +254,9 @@ export function PlaylistSidebar({
                   <span className="absolute left-0 top-2.5 bottom-2.5 w-0.5 rounded-full bg-[#1ed760]" />
                 )}
 
-                {cover ? (
+                {playlist.coverImageUrl ? (
                   <img
-                    src={cover}
+                    src={playlist.coverImageUrl}
                     alt=""
                     loading="lazy"
                     className="w-11 h-11 rounded-lg object-cover bg-zinc-900 shrink-0 ring-1 ring-white/10"
@@ -207,27 +270,50 @@ export function PlaylistSidebar({
                 <div className="min-w-0 flex-1">
                   <p
                     className={`text-[13px] font-medium truncate ${
-                      isSelected ? 'text-white' : 'text-zinc-200 group-hover:text-white'
+                      isSelected
+                        ? 'text-white'
+                        : 'text-zinc-200 group-hover:text-white'
                     }`}
                   >
                     {playlist.name}
                   </p>
-                  <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 mt-0.5">
-                    {playlist.collaborative ? (
-                      <Users className="w-3 h-3 text-sky-400 shrink-0" />
-                    ) : playlist.public ? (
-                      <Globe className="w-3 h-3 text-zinc-500 shrink-0" />
-                    ) : (
-                      <Lock className="w-3 h-3 text-zinc-500 shrink-0" />
-                    )}
-                    <span className="tabular-nums shrink-0">
-                      {playlist.trackCount}{' '}
-                      {playlist.trackCount === 1 ? 'track' : 'tracks'}
-                    </span>
-                    <span className="text-zinc-600">·</span>
-                    <span className="truncate text-zinc-500">
-                      {playlist.role === 'owned' ? 'You' : playlist.ownerName}
-                    </span>
+                  <div className="flex items-center justify-between gap-1.5 mt-0.5">
+                    <div className="flex items-center gap-1 text-[11px] text-zinc-400">
+                      {playlist.visibility === 'public' ? (
+                        <Globe className="w-3 h-3 text-zinc-500 shrink-0" />
+                      ) : (
+                        <Lock className="w-3 h-3 text-zinc-500 shrink-0" />
+                      )}
+                      <span className="tabular-nums">
+                        {playlist.trackCount}{' '}
+                        {playlist.trackCount === 1 ? 'track' : 'tracks'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {playlist.links.spotify && (
+                        <span
+                          title={`Spotify: ${playlist.spotifySyncState}`}
+                          className={`text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded border ${syncBadgeClasses(
+                            playlist.spotifySyncState,
+                            'spotify',
+                          )}`}
+                        >
+                          SP
+                        </span>
+                      )}
+                      {playlist.links.youtube && (
+                        <span
+                          title={`YouTube: ${playlist.youtubeSyncState}`}
+                          className={`text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded border ${syncBadgeClasses(
+                            playlist.youtubeSyncState,
+                            'youtube',
+                          )}`}
+                        >
+                          YT
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </button>
@@ -236,20 +322,17 @@ export function PlaylistSidebar({
         )}
       </div>
 
-      {/* Footer summary */}
+      {/* Footer */}
       <div className="px-4 py-2.5 border-t border-white/[0.06] bg-[#0b0d10]/70 flex items-center justify-between text-[11px] text-zinc-500 tabular-nums">
-        <span>{playlists.length} playlists</span>
-        <span>{totalTracks.toLocaleString()} tracks total</span>
+        <span>{playlists.length} local playlists</span>
+        <span>{totalTracks.toLocaleString()} tracks</span>
       </div>
     </aside>
   );
 
   return (
     <>
-      {/* Desktop persistent sidebar */}
       <div className="hidden lg:block h-full">{sidebarBody}</div>
-
-      {/* Mobile overlay drawer */}
       {mobileOpen && (
         <div className="lg:hidden fixed inset-0 z-40 flex">
           <div

@@ -1,47 +1,68 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, Layers2, Trash2, X } from 'lucide-react';
-import { findDuplicateGroups } from '../lib/playlistUtils';
-import type { DedupeMode, ManagedTrackItem } from '../types/playlist';
+import type { DedupeMode, HydratedLocalTrackEntry } from '../types/playlist';
 
 interface DedupeModalProps {
   open: boolean;
   playlistName: string;
-  tracks: ManagedTrackItem[];
+  entries: HydratedLocalTrackEntry[];
   isProcessing: boolean;
   onClose: () => void;
-  onConfirmDedupe: (rowKeysToRemove: Set<string>) => Promise<void>;
+  onConfirmDedupe: (entryIdsToRemove: string[]) => Promise<void>;
+}
+
+function normalizeText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\s*\((remaster(ed)?|deluxe|feat\.?[^)]*|radio edit)[^)]*\)/gi, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
 }
 
 export function DedupeModal({
   open,
   playlistName,
-  tracks,
+  entries,
   isProcessing,
   onClose,
   onConfirmDedupe,
 }: DedupeModalProps) {
   const [mode, setMode] = useState<DedupeMode>('exact-uri');
 
-  const groups = useMemo(
-    () => findDuplicateGroups(tracks, mode),
-    [tracks, mode],
-  );
-
-  const removableRowKeys = useMemo(() => {
-    const keys = new Set<string>();
-    for (const group of groups) {
-      for (const dup of group.duplicates) {
-        keys.add(dup.rowKey);
-      }
+  const groups = useMemo(() => {
+    const map = new Map<string, HydratedLocalTrackEntry[]>();
+    for (const entry of entries) {
+      const key =
+        mode === 'exact-uri'
+          ? entry.trackId
+          : `${normalizeText(entry.track.title)}::${entry.track.artists
+              .map(normalizeText)
+              .sort()
+              .join(',')}`;
+      const list = map.get(key);
+      if (list) list.push(entry);
+      else map.set(key, [entry]);
     }
-    return keys;
-  }, [groups]);
+
+    return Array.from(map.entries())
+      .filter(([, list]) => list.length > 1)
+      .map(([key, list]) => ({
+        key,
+        kept: list[0],
+        duplicates: list.slice(1),
+      }));
+  }, [entries, mode]);
+
+  const removableIds = useMemo(
+    () => groups.flatMap((g) => g.duplicates.map((d) => d.entryId)),
+    [groups],
+  );
 
   if (!open) return null;
 
   const handleConfirm = async () => {
-    if (removableRowKeys.size === 0 || isProcessing) return;
-    await onConfirmDedupe(removableRowKeys);
+    if (removableIds.length === 0 || isProcessing) return;
+    await onConfirmDedupe(removableIds);
     onClose();
   };
 
@@ -60,7 +81,7 @@ export function DedupeModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white">
-                Deduplicate Playlist
+                Deduplicate Local Playlist
               </h2>
               <p className="text-xs text-zinc-400 truncate">{playlistName}</p>
             </div>
@@ -75,24 +96,23 @@ export function DedupeModal({
           </button>
         </div>
 
-        {/* Mode selector */}
         <div className="px-5 py-3 bg-[#0e1116] border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
           <div className="flex gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07]">
             <button
               type="button"
               onClick={() => setMode('exact-uri')}
-              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
                 mode === 'exact-uri'
                   ? 'bg-white/12 text-white'
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              Exact Spotify URI
+              Exact Canonical Track
             </button>
             <button
               type="button"
               onClick={() => setMode('title-artist')}
-              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
                 mode === 'title-artist'
                   ? 'bg-white/12 text-white'
                   : 'text-zinc-400 hover:text-zinc-200'
@@ -102,12 +122,11 @@ export function DedupeModal({
             </button>
           </div>
           <span className="text-xs text-zinc-400 tabular-nums">
-            {removableRowKeys.size}{' '}
-            {removableRowKeys.size === 1 ? 'duplicate' : 'duplicates'} found
+            {removableIds.length}{' '}
+            {removableIds.length === 1 ? 'duplicate' : 'duplicates'} found
           </span>
         </div>
 
-        {/* Preview list */}
         <div className="flex-1 overflow-y-auto p-5 space-y-3">
           {groups.length === 0 ? (
             <div className="py-10 text-center space-y-2">
@@ -116,9 +135,7 @@ export function DedupeModal({
                 No duplicates found
               </p>
               <p className="text-xs text-zinc-400 max-w-xs mx-auto">
-                {mode === 'exact-uri'
-                  ? 'Every track URI in this playlist is unique. Try “Same Title + Artist” to catch remasters or alternate album releases.'
-                  : 'Every title and artist combination in this playlist is unique.'}
+                Every track in this local playlist is unique.
               </p>
             </div>
           ) : (
@@ -130,10 +147,10 @@ export function DedupeModal({
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-white truncate">
-                      {group.kept.name}
+                      {group.kept.track.title}
                     </p>
                     <p className="text-[11px] text-zinc-400 truncate">
-                      {group.kept.artists.join(', ')}
+                      {group.kept.track.artists.join(', ')}
                     </p>
                   </div>
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#1ed760]/15 text-[#1ed760] shrink-0">
@@ -144,11 +161,11 @@ export function DedupeModal({
                 <div className="pt-1.5 border-t border-white/[0.05] space-y-1">
                   {group.duplicates.map((dup) => (
                     <div
-                      key={dup.rowKey}
+                      key={dup.entryId}
                       className="flex items-center justify-between text-[11px] text-zinc-400"
                     >
                       <span className="truncate">
-                        {dup.albumName}
+                        {dup.track.album || 'Local track'}
                       </span>
                       <span className="font-mono text-rose-300 shrink-0 ml-2">
                         Remove #{dup.position + 1}
@@ -163,7 +180,7 @@ export function DedupeModal({
 
         <div className="px-5 py-4 border-t border-white/[0.08] bg-[#0e1116] flex items-center justify-between gap-3">
           <p className="text-[11px] text-zinc-500">
-            Keeps the earliest occurrence and preserves track order.
+            Updates local source of truth; push to Spotify / YouTube anytime.
           </p>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -175,15 +192,15 @@ export function DedupeModal({
             </button>
             <button
               type="button"
-              disabled={removableRowKeys.size === 0 || isProcessing}
+              disabled={removableIds.length === 0 || isProcessing}
               onClick={handleConfirm}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1ed760] hover:bg-[#22e668] disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold text-xs transition-colors cursor-pointer disabled:cursor-not-allowed"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1ed760] hover:bg-[#22e668] disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold text-xs cursor-pointer disabled:cursor-not-allowed"
             >
               <Trash2 className="w-3.5 h-3.5" />
               {isProcessing
                 ? 'Removing…'
-                : `Remove ${removableRowKeys.size} ${
-                    removableRowKeys.size === 1 ? 'Duplicate' : 'Duplicates'
+                : `Remove ${removableIds.length} ${
+                    removableIds.length === 1 ? 'Duplicate' : 'Duplicates'
                   }`}
             </button>
           </div>
