@@ -1,0 +1,9 @@
+{
+  "install": "pnpm install --frozen-lockfile && ([ -f apps/api/.env ] || cp apps/api/.env.example apps/api/.env) && pnpm --filter @seiri/shared build",
+  "terminals": [
+    {
+      "name": "Dev Server",
+      "command": "pnpm dev"
+    }
+  ]
+}
