@@ -15,6 +15,7 @@
   "dependencies": {
     "@googleapis/youtube": "^42.0.0",
     "@seiri/shared": "workspace:*",
+    "firebase-admin": "^14.7.0",
     "google-auth-library": "^11.4.1"
   },
   "devDependencies": {

@@ -1,8 +1,12 @@
 import { createApiServer } from './app.ts';
 
-const host = process.env.HOST ?? '127.0.0.1';
-const parsedPort = Number.parseInt(process.env.PORT ?? '3001', 10);
-const port = Number.isFinite(parsedPort) ? parsedPort : 3001;
+const isCloudRun = Boolean(process.env.K_SERVICE);
+const host = process.env.HOST ?? (isCloudRun ? '0.0.0.0' : '127.0.0.1');
+const parsedPort = Number.parseInt(
+  process.env.PORT ?? (isCloudRun ? '8080' : '3001'),
+  10,
+);
+const port = Number.isFinite(parsedPort) ? parsedPort : isCloudRun ? 8080 : 3001;
 
 const server = createApiServer();
 

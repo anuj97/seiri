@@ -9,6 +9,7 @@
     "dev:web": "pnpm --filter @seiri/shared build && pnpm --filter @seiri/web dev",
     "dev:api": "pnpm --filter @seiri/shared build && pnpm --filter @seiri/api dev",
     "build": "pnpm -r build",
+    "start": "node apps/api/dist/index.js",
     "preview": "pnpm --filter @seiri/web preview",
     "typecheck": "pnpm --filter @seiri/shared build && pnpm -r typecheck",
     "test": "pnpm --filter @seiri/shared build && pnpm -r test"

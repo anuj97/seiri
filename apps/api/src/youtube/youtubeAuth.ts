@@ -100,14 +100,20 @@ export class YouTubeAuthManager {
     return { url, state };
   }
 
-  async handleCallback(code: string, state: string): Promise<YouTubeAuthStatus> {
-    const expiresAt = this.pendingStates.get(state);
-    this.pendingStates.delete(state);
-    if (!expiresAt || expiresAt < Date.now()) {
-      throw new YouTubeAuthError(
-        'INVALID_STATE',
-        'OAuth state expired or invalid. Please retry connecting YouTube.',
-      );
+  async handleCallback(
+    code: string,
+    state: string,
+    options?: { skipStateValidation?: boolean },
+  ): Promise<YouTubeAuthStatus> {
+    if (!options?.skipStateValidation) {
+      const expiresAt = this.pendingStates.get(state);
+      this.pendingStates.delete(state);
+      if (!expiresAt || expiresAt < Date.now()) {
+        throw new YouTubeAuthError(
+          'INVALID_STATE',
+          'OAuth state expired or invalid. Please retry connecting YouTube.',
+        );
+      }
     }
 
     const client = this.createBaseOAuthClient();

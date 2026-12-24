@@ -31,14 +31,44 @@ export class SeiriApiError extends Error {
   }
 }
 
+export interface ServerAuthConfig {
+  authRequired: boolean;
+  storageMode: 'firestore' | 'local';
+}
+
+type AuthTokenProvider = () => Promise<string | null>;
+
+let authTokenProvider: AuthTokenProvider | null = null;
+let lastKnownToken: string | null = null;
+
+export function setAuthTokenProvider(provider: AuthTokenProvider | null): void {
+  authTokenProvider = provider;
+  if (!provider) {
+    lastKnownToken = null;
+  }
+}
+
+async function resolveAuthHeader(): Promise<Record<string, string>> {
+  if (!authTokenProvider) return {};
+  try {
+    const token = await authTokenProvider();
+    lastKnownToken = token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 async function apiRequest<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
+  const authHeaders = await resolveAuthHeader();
   const response = await fetch(path, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...authHeaders,
       ...(init.headers ?? {}),
     },
   });
@@ -64,6 +94,22 @@ async function apiRequest<T>(
 }
 
 export const seiriApi = {
+  async getAuthConfig(): Promise<ServerAuthConfig> {
+    try {
+      const response = await fetch('/api/auth/config');
+      if (!response.ok) {
+        return { authRequired: false, storageMode: 'local' };
+      }
+      const data = (await response.json()) as Partial<ServerAuthConfig>;
+      return {
+        authRequired: Boolean(data.authRequired),
+        storageMode: data.storageMode === 'firestore' ? 'firestore' : 'local',
+      };
+    } catch {
+      return { authRequired: false, storageMode: 'local' };
+    }
+  },
+
   // ---- Local Canonical Library ----
   async listLocalPlaylists(): Promise<LocalPlaylistSummary[]> {
     const res = await apiRequest<{ playlists: LocalPlaylistSummary[] }>(
@@ -388,8 +434,11 @@ export const seiriApi = {
     onEvent: (event: SyncJobEvent) => void,
     onError?: () => void,
   ): () => void {
+    const query = lastKnownToken
+      ? `?token=${encodeURIComponent(lastKnownToken)}`
+      : '';
     const source = new EventSource(
-      `/api/sync/jobs/${encodeURIComponent(jobId)}/events`,
+      `/api/sync/jobs/${encodeURIComponent(jobId)}/events${query}`,
     );
     source.onmessage = (msg) => {
       try {

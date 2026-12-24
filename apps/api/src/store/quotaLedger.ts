@@ -11,7 +11,7 @@ export const YOUTUBE_COST_READ = 1;
 export const YOUTUBE_COST_WRITE = 50;
 export const YOUTUBE_COST_SEARCH = 100;
 
-interface QuotaLedgerFile {
+export interface QuotaLedgerFile {
   datePt: string;
   searchCallsUsed: number;
   generalUnitsUsed: number;
@@ -59,39 +59,66 @@ export function getNextPacificMidnightIso(now: Date = new Date()): string {
 }
 
 export class QuotaLedger {
-  private readonly filePath: string;
+  private readonly filePath: string | null;
   private readonly searchLimit: number;
   private readonly generalLimit: number;
   private state: QuotaLedgerFile;
+  private dirty = false;
 
   constructor(
-    dataDir: string,
+    dataDir: string | null,
     searchLimit = YOUTUBE_DAILY_SEARCH_CALL_LIMIT,
     generalLimit = YOUTUBE_DAILY_GENERAL_UNIT_LIMIT,
+    initialState?: Partial<QuotaLedgerFile> | null,
   ) {
-    this.filePath = path.join(dataDir, 'quota.json');
+    this.filePath = dataDir ? path.join(dataDir, 'quota.json') : null;
     this.searchLimit = searchLimit;
     this.generalLimit = generalLimit;
-    this.state = this.load();
+    this.state = this.load(initialState);
   }
 
-  private load(): QuotaLedgerFile {
+  getRawState(): QuotaLedgerFile {
+    this.ensureToday();
+    return { ...this.state };
+  }
+
+  hydrateRawState(raw: Partial<QuotaLedgerFile> | null): void {
+    this.state = this.load(raw);
+    this.dirty = false;
+  }
+
+  consumeDirty(): boolean {
+    const wasDirty = this.dirty;
+    this.dirty = false;
+    return wasDirty;
+  }
+
+  private load(initialState?: Partial<QuotaLedgerFile> | null): QuotaLedgerFile {
     const today = getPacificDateKey();
-    try {
-      if (fs.existsSync(this.filePath)) {
-        const parsed = JSON.parse(
-          fs.readFileSync(this.filePath, 'utf8'),
-        ) as Partial<QuotaLedgerFile>;
-        if (parsed.datePt === today) {
-          return {
-            datePt: today,
-            searchCallsUsed: Math.max(0, Number(parsed.searchCallsUsed) || 0),
-            generalUnitsUsed: Math.max(0, Number(parsed.generalUnitsUsed) || 0),
-          };
+    if (initialState && initialState.datePt === today) {
+      return {
+        datePt: today,
+        searchCallsUsed: Math.max(0, Number(initialState.searchCallsUsed) || 0),
+        generalUnitsUsed: Math.max(0, Number(initialState.generalUnitsUsed) || 0),
+      };
+    }
+    if (this.filePath) {
+      try {
+        if (fs.existsSync(this.filePath)) {
+          const parsed = JSON.parse(
+            fs.readFileSync(this.filePath, 'utf8'),
+          ) as Partial<QuotaLedgerFile>;
+          if (parsed.datePt === today) {
+            return {
+              datePt: today,
+              searchCallsUsed: Math.max(0, Number(parsed.searchCallsUsed) || 0),
+              generalUnitsUsed: Math.max(0, Number(parsed.generalUnitsUsed) || 0),
+            };
+          }
         }
+      } catch {
+        // Ignore corrupt quota file and reset for today
       }
-    } catch {
-      // Ignore corrupt quota file and reset for today
     }
     return { datePt: today, searchCallsUsed: 0, generalUnitsUsed: 0 };
   }
@@ -105,6 +132,8 @@ export class QuotaLedger {
   }
 
   private persist(): void {
+    this.dirty = true;
+    if (!this.filePath) return;
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const tmpPath = `${this.filePath}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(this.state, null, 2), 'utf8');

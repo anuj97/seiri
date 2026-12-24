@@ -1,0 +1,342 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated Seiri user profile stored under /users/{userId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in the Seiri top bar.",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional profile avatar URL.",
+          "maxLength": 2048
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO-8601 creation timestamp.",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 last update timestamp.",
+          "maxLength": 40
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "User Private Account Info",
+      "description": "Owner-only PII for a Seiri user stored under /users_private/{userId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address.",
+          "maxLength": 320
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 last update timestamp.",
+          "maxLength": 40
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Playlist": {
+      "title": "Canonical Playlist",
+      "description": "User-owned Seiri canonical playlist with ordered track entries and provider sync links.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Playlist ID matching the document ID.",
+          "maxLength": 128
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Playlist display name.",
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "description": "Playlist description.",
+          "maxLength": 2000
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Playlist visibility (private or public).",
+          "maxLength": 16
+        },
+        "coverImageUrl": {
+          "type": "string",
+          "description": "Optional remote cover image URL.",
+          "maxLength": 2048
+        },
+        "revision": {
+          "type": "number",
+          "description": "Monotonic playlist revision counter."
+        },
+        "items": {
+          "type": "array",
+          "description": "Ordered playlist track entries (entryId, trackId, addedAt)."
+        },
+        "links": {
+          "type": "object",
+          "description": "Linked Spotify, YouTube, and TIDAL playlist sync snapshots."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO-8601 creation timestamp.",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 last update timestamp.",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "description",
+        "visibility",
+        "revision",
+        "items",
+        "links",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CanonicalTrack": {
+      "title": "Canonical Track",
+      "description": "User-owned canonical track metadata and cross-provider bindings.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Track ID matching the document ID.",
+          "maxLength": 128
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title.",
+          "maxLength": 300
+        },
+        "artists": {
+          "type": "array",
+          "description": "List of artist names."
+        },
+        "album": {
+          "type": "string",
+          "description": "Album title.",
+          "maxLength": 300
+        },
+        "durationMs": {
+          "type": "number",
+          "description": "Track duration in milliseconds."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "description": "Optional artwork URL.",
+          "maxLength": 2048
+        },
+        "explicit": {
+          "type": "boolean",
+          "description": "Explicit lyrics flag."
+        },
+        "isrc": {
+          "type": "string",
+          "description": "Optional ISRC code.",
+          "maxLength": 32
+        },
+        "releaseDate": {
+          "type": "string",
+          "description": "Optional release date string.",
+          "maxLength": 40
+        },
+        "spotify": {
+          "type": "object",
+          "description": "Optional Spotify track binding."
+        },
+        "youtube": {
+          "type": "object",
+          "description": "Optional YouTube track binding."
+        },
+        "tidal": {
+          "type": "object",
+          "description": "Optional TIDAL track binding."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO-8601 creation timestamp.",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 last update timestamp.",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "artists",
+        "album",
+        "durationMs",
+        "explicit",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncCheckpoint": {
+      "title": "Sync Checkpoint",
+      "description": "Resumable sync checkpoint when a provider sync pauses on daily quota.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Checkpoint ID matching the document ID.",
+          "maxLength": 200
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "maxLength": 128
+        },
+        "localPlaylistId": {
+          "type": "string",
+          "description": "Canonical playlist ID.",
+          "maxLength": 128
+        },
+        "provider": {
+          "type": "string",
+          "description": "Sync provider (spotify, youtube, or tidal).",
+          "maxLength": 32
+        },
+        "direction": {
+          "type": "string",
+          "description": "Sync direction (push or pull).",
+          "maxLength": 16
+        },
+        "targetPlaylistId": {
+          "type": "string",
+          "description": "Remote playlist ID.",
+          "maxLength": 200
+        },
+        "pendingAddTrackIds": {
+          "type": "array",
+          "description": "Remaining track IDs to add."
+        },
+        "pendingRemovePlaylistItemIds": {
+          "type": "array",
+          "description": "Remaining remote playlist item IDs to remove."
+        },
+        "completedCount": {
+          "type": "number",
+          "description": "Completed operation count."
+        },
+        "totalCount": {
+          "type": "number",
+          "description": "Total operation count."
+        },
+        "pausedReason": {
+          "type": "string",
+          "description": "Reason sync paused.",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 last update timestamp.",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "localPlaylistId",
+        "provider",
+        "direction",
+        "targetPlaylistId",
+        "pendingAddTrackIds",
+        "pendingRemovePlaylistItemIds",
+        "completedCount",
+        "totalCount",
+        "pausedReason",
+        "updatedAt"
+      ]
+    },
+    "ServerOnlyRecord": {
+      "title": "Server-Only Internal Record",
+      "description": "Internal backend record (YouTube OAuth tokens, OAuth state nonces, global quota ledger) accessed exclusively via Firebase Admin SDK.",
+      "type": "object",
+      "properties": {
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 last update timestamp.",
+          "maxLength": 40
+        }
+      },
+      "required": ["updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Authenticated user profile (owner-only)."
+    },
+    "/users_private/{userId}": {
+      "schema": "UserPrivate",
+      "description": "Authenticated user PII such as email (owner-only)."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": "Playlist",
+      "description": "User-owned canonical playlists."
+    },
+    "/users/{userId}/tracks/{trackId}": {
+      "schema": "CanonicalTrack",
+      "description": "User-owned canonical track catalog and provider bindings."
+    },
+    "/users/{userId}/checkpoints/{checkpointId}": {
+      "schema": "SyncCheckpoint",
+      "description": "User-owned resumable sync checkpoints."
+    },
+    "/server_youtube_auth/{userId}": {
+      "schema": "ServerOnlyRecord",
+      "description": "Server-only YouTube OAuth tokens per user (client access denied)."
+    },
+    "/server_oauth_states/{stateId}": {
+      "schema": "ServerOnlyRecord",
+      "description": "Server-only temporary OAuth state nonces (client access denied)."
+    },
+    "/server_meta/{docId}": {
+      "schema": "ServerOnlyRecord",
+      "description": "Server-only global metadata such as the YouTube daily quota ledger (client access denied)."
+    }
+  }
+}

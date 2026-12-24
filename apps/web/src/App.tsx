@@ -1,8 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SpotifyApi } from '@spotify/web-api-ts-sdk';
-import { Database, Disc3, Download, Plus } from 'lucide-react';
+import {
+  Cloud,
+  Database,
+  Disc3,
+  Download,
+  ExternalLink,
+  LogIn,
+  Plus,
+} from 'lucide-react';
 import { YouTubeIcon } from './components/YouTubeIcon';
 import { TidalIcon } from './components/TidalIcon';
+import {
+  auth,
+  getFirebaseIdToken,
+  getStandaloneSignInUrl,
+  isEmbeddedPreview,
+  isPopupFallbackError,
+  onAuthStateChanged,
+  signInWithGoogle,
+  signOutFirebase,
+  syncUserProfileToFirestore,
+  type User as FirebaseAuthUser,
+} from './lib/firebase';
 import {
   authenticateWithSdk,
   consumeOAuthErrorFromUrl,
@@ -29,7 +49,11 @@ import {
 import type { HydratedTidalTrack } from './lib/tidalJsonApi';
 import { TidalPlaylistService } from './lib/tidalService';
 import { SpotifyPlaylistService } from './lib/playlistService';
-import { seiriApi } from './lib/seiriApiClient';
+import {
+  seiriApi,
+  setAuthTokenProvider,
+  type ServerAuthConfig,
+} from './lib/seiriApiClient';
 import {
   formatDuration,
   formatSpotifyError,
@@ -56,7 +80,7 @@ import type {
   YouTubeAuthStatus,
   YouTubePlaylistSummary,
 } from './types/playlist';
-import { TopBar } from './components/TopBar';
+import { TopBar, type AccountUserSummary } from './components/TopBar';
 import { PlaylistSidebar } from './components/PlaylistSidebar';
 import { PlaylistHeader } from './components/PlaylistHeader';
 import { TrackTable } from './components/TrackTable';
@@ -127,6 +151,19 @@ function buildLocalExportCsv(playlist: HydratedLocalPlaylist): string {
 }
 
 export function App() {
+  // Hosted Firebase Auth & Storage Mode State
+  const [serverAuthConfig, setServerAuthConfig] =
+    useState<ServerAuthConfig | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseAuthUser | null>(
+    null,
+  );
+  const [authReady, setAuthReady] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authBannerError, setAuthBannerError] = useState<string | null>(null);
+  const [showOpenInBrowserLink, setShowOpenInBrowserLink] = useState(() =>
+    isEmbeddedPreview(),
+  );
+
   // Local Canonical Library State (Source of Truth)
   const [playlists, setPlaylists] = useState<LocalPlaylistSummary[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
@@ -232,6 +269,78 @@ export function App() {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
+  const authRequired = serverAuthConfig?.authRequired ?? false;
+  const storageMode = serverAuthConfig?.storageMode ?? 'local';
+  const accountUser: AccountUserSummary | null = useMemo(() => {
+    if (!firebaseUser) return null;
+    return {
+      uid: firebaseUser.uid,
+      displayName:
+        firebaseUser.displayName?.trim() ||
+        firebaseUser.email?.split('@')[0] ||
+        'Seiri User',
+      email: firebaseUser.email,
+      photoURL: firebaseUser.photoURL,
+    };
+  }, [firebaseUser]);
+
+  const handleGoogleSignIn = useCallback(async (): Promise<boolean> => {
+    setIsSigningIn(true);
+    setAuthBannerError(null);
+    try {
+      const user = await signInWithGoogle();
+      if (!user) return false;
+      setAuthTokenProvider(getFirebaseIdToken);
+      setFirebaseUser(user);
+      pushToast('success', 'Signed in', user.email ?? user.displayName ?? undefined);
+      return true;
+    } catch (err) {
+      if (isPopupFallbackError(err) || isEmbeddedPreview()) {
+        setShowOpenInBrowserLink(true);
+      }
+      const message =
+        err instanceof Error ? err.message : 'Google Sign-In failed.';
+      setAuthBannerError(message);
+      pushToast('error', 'Sign-in failed', message);
+      return false;
+    } finally {
+      setIsSigningIn(false);
+    }
+  }, [pushToast]);
+
+  const handleFirebaseSignOut = useCallback(async () => {
+    try {
+      await signOutFirebase();
+      setAuthTokenProvider(null);
+      setFirebaseUser(null);
+      setPlaylists([]);
+      setSelectedPlaylistId(null);
+      setActivePlaylist(null);
+      setYoutubeAuth(null);
+      setQuotaStatus(null);
+      pushToast('info', 'Signed out');
+    } catch (err) {
+      pushToast(
+        'error',
+        'Sign-out failed',
+        err instanceof Error ? err.message : undefined,
+      );
+    }
+  }, [pushToast]);
+
+  const runWhenSignedIn = useCallback(
+    (action: () => void) => {
+      if (!authRequired || firebaseUser) {
+        action();
+        return;
+      }
+      void handleGoogleSignIn().then((ok) => {
+        if (ok) action();
+      });
+    },
+    [authRequired, firebaseUser, handleGoogleSignIn],
+  );
+
   const selectedSummary = useMemo(
     () => playlists.find((pl) => pl.id === selectedPlaylistId) ?? null,
     [playlists, selectedPlaylistId],
@@ -266,7 +375,9 @@ export function App() {
       } catch (err) {
         pushToast(
           'error',
-          'Local API unavailable',
+          storageMode === 'firestore'
+            ? 'Could not load cloud library'
+            : 'Local API unavailable',
           err instanceof Error
             ? err.message
             : 'Make sure @seiri/api is running via `pnpm dev`.',
@@ -275,7 +386,7 @@ export function App() {
         setIsLoadingLibrary(false);
       }
     },
-    [pushToast],
+    [pushToast, storageMode],
   );
 
   const loadActivePlaylist = useCallback(
@@ -314,16 +425,58 @@ export function App() {
       setYoutubeAuth(status);
       setQuotaStatus(quota);
     } catch {
-      // API server may not be started yet
+      // API server may not be started yet or user is signed out
     }
   }, []);
 
-  // Bootstrap on mount: local library + Spotify session + YouTube status
+  // Track Firebase Auth session & server storage/auth mode
   useEffect(() => {
     let active = true;
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (!active) return;
+      setFirebaseUser(user);
+      setAuthTokenProvider(user ? getFirebaseIdToken : null);
+      setAuthReady(true);
+      if (user) {
+        void syncUserProfileToFirestore(user).catch((err) => {
+          console.error('Could not sync user profile to Firestore:', err);
+        });
+      }
+    });
 
+    void seiriApi.getAuthConfig().then((cfg) => {
+      if (active) setServerAuthConfig(cfg);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Load library once server auth config and Firebase auth state are resolved
+  useEffect(() => {
+    if (!serverAuthConfig) return;
+    if (serverAuthConfig.authRequired) {
+      if (!authReady) return;
+      if (!firebaseUser) {
+        setIsLoadingLibrary(false);
+        return;
+      }
+    }
     void refreshLocalLibrary();
     void refreshYouTubeStatus();
+  }, [
+    serverAuthConfig,
+    authReady,
+    firebaseUser,
+    refreshLocalLibrary,
+    refreshYouTubeStatus,
+  ]);
+
+  // Bootstrap Spotify & YouTube OAuth callbacks on mount
+  useEffect(() => {
+    let active = true;
 
     const ytCallback = consumeYouTubeCallbackParams();
     if (ytCallback.connected) {
@@ -1219,24 +1372,73 @@ export function App() {
   return (
     <div className="h-screen flex flex-col bg-[#0b0d10] text-[#f3f5f7] overflow-hidden">
       <TopBar
+        authRequired={authRequired}
+        storageMode={storageMode}
+        accountUser={accountUser}
+        isSigningIn={isSigningIn}
+        onSignIn={() => void handleGoogleSignIn()}
+        onSignOut={() => void handleFirebaseSignOut()}
         spotifyUser={spotifyUser}
         youtubeAuth={youtubeAuth}
         tidalUser={tidalUser}
         quotaStatus={quotaStatus}
         isRefreshing={isLoadingLibrary || isLoadingActive}
         onRefresh={() => {
+          if (authRequired && !firebaseUser) return;
           void refreshLocalLibrary(selectedPlaylistId);
           if (selectedPlaylistId) void loadActivePlaylist(selectedPlaylistId);
           void refreshYouTubeStatus();
         }}
         onOpenConnectSpotify={() => setConnectModal('spotify')}
         onDisconnectSpotify={handleDisconnectSpotify}
-        onOpenConnectYouTube={() => setConnectModal('youtube')}
+        onOpenConnectYouTube={() => {
+          runWhenSignedIn(() => setConnectModal('youtube'));
+        }}
         onDisconnectYouTube={() => void handleDisconnectYouTube()}
         onOpenConnectTidal={() => setConnectModal('tidal')}
         onDisconnectTidal={handleDisconnectTidal}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
       />
+
+      {(authBannerError ||
+        (authRequired && !firebaseUser && showOpenInBrowserLink)) && (
+        <div
+          role="alert"
+          className="px-4 py-2.5 bg-amber-500/12 border-b border-amber-500/30 text-amber-100 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-semibold text-amber-300 shrink-0">
+              Sign-in notice:
+            </span>
+            <span className="text-amber-100/90">
+              {authBannerError ??
+                'Google Sign-In popups may be blocked inside embedded preview frames. Open Seiri directly in a browser tab to sign in.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {showOpenInBrowserLink && (
+              <a
+                href={getStandaloneSignInUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-100 font-semibold transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Open in Browser to Sign In
+              </a>
+            )}
+            {authBannerError && (
+              <button
+                type="button"
+                onClick={() => setAuthBannerError(null)}
+                className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-amber-200 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <PlaylistSidebar
@@ -1246,10 +1448,14 @@ export function App() {
           mobileOpen={mobileSidebarOpen}
           onCloseMobile={() => setMobileSidebarOpen(false)}
           onSelectPlaylist={(id) => setSelectedPlaylistId(id)}
-          onCreateNew={() => setPlaylistModal('create')}
-          onImportSpotify={() => void openImportSpotify()}
-          onImportYouTube={() => void openImportYouTube()}
-          onImportTidal={() => void openImportTidal()}
+          onCreateNew={() => runWhenSignedIn(() => setPlaylistModal('create'))}
+          onImportSpotify={() =>
+            runWhenSignedIn(() => void openImportSpotify())
+          }
+          onImportYouTube={() =>
+            runWhenSignedIn(() => void openImportYouTube())
+          }
+          onImportTidal={() => runWhenSignedIn(() => void openImportTidal())}
         />
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0b0d10]">
@@ -1295,8 +1501,10 @@ export function App() {
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
               <div className="max-w-lg w-full space-y-5">
                 <div className="w-14 h-14 rounded-2xl bg-[#1ed760]/12 border border-[#1ed760]/30 flex items-center justify-center text-[#1ed760] mx-auto">
-                  {isLoadingLibrary ? (
+                  {isLoadingLibrary || (authRequired && !authReady) ? (
                     <Disc3 className="w-7 h-7 animate-spin" />
+                  ) : storageMode === 'firestore' ? (
+                    <Cloud className="w-7 h-7" />
                   ) : (
                     <Database className="w-7 h-7" />
                   )}
@@ -1304,60 +1512,118 @@ export function App() {
 
                 <div>
                   <h2 className="text-xl font-semibold text-white">
-                    {isLoadingLibrary
-                      ? 'Loading your local library…'
-                      : 'Local-First Playlist Studio'}
+                    {isLoadingLibrary || (authRequired && !authReady)
+                      ? storageMode === 'firestore'
+                        ? 'Loading your cloud library…'
+                        : 'Loading your local library…'
+                      : authRequired && !firebaseUser
+                        ? 'Sign in to your Cloud Playlist Studio'
+                        : storageMode === 'firestore'
+                          ? 'Cloud Playlist Studio'
+                          : 'Local-First Playlist Studio'}
                   </h2>
                   <p className="text-xs text-zinc-400 mt-2 leading-relaxed">
-                    Your canonical playlists live locally on disk in{' '}
-                    <code className="font-mono text-zinc-300">
-                      apps/api/.data/
-                    </code>
-                    . Import from Spotify, YouTube Music, or TIDAL, edit
-                    locally, and push or pull with official SDKs whenever you
-                    choose.
+                    {storageMode === 'firestore' ? (
+                      <>
+                        Your canonical playlists are isolated per account and
+                        persisted in{' '}
+                        <code className="font-mono text-zinc-300">
+                          Cloud Firestore
+                        </code>
+                        . Sign in with Google to create playlists, import from
+                        Spotify, YouTube Music, or TIDAL, and sync whenever you
+                        choose.
+                      </>
+                    ) : (
+                      <>
+                        Your canonical playlists live locally on disk in{' '}
+                        <code className="font-mono text-zinc-300">
+                          apps/api/.data/
+                        </code>
+                        . Import from Spotify, YouTube Music, or TIDAL, edit
+                        locally, and push or pull with official SDKs whenever
+                        you choose.
+                      </>
+                    )}
                   </p>
                 </div>
 
-                {!isLoadingLibrary && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setPlaylistModal('create')}
-                      className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-white/10 text-xs font-semibold text-white cursor-pointer transition-colors"
-                    >
-                      <Plus className="w-5 h-5 text-[#1ed760]" />
-                      New Local Playlist
-                    </button>
+                {!isLoadingLibrary &&
+                  (!authRequired || authReady) &&
+                  (authRequired && !firebaseUser ? (
+                    <div className="flex flex-col items-center gap-3 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleGoogleSignIn()}
+                        disabled={isSigningIn}
+                        className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#1ed760] hover:bg-[#1fdf64] text-[#0b0d10] text-sm font-semibold cursor-pointer transition-colors disabled:opacity-60"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        {isSigningIn
+                          ? 'Signing in with Google…'
+                          : 'Sign in with Google'}
+                      </button>
+                      {showOpenInBrowserLink && (
+                        <a
+                          href={getStandaloneSignInUrl()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-xs text-zinc-300 hover:text-white underline underline-offset-4"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Open in Browser to Sign In
+                        </a>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runWhenSignedIn(() => setPlaylistModal('create'))
+                        }
+                        className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-white/10 text-xs font-semibold text-white cursor-pointer transition-colors"
+                      >
+                        <Plus className="w-5 h-5 text-[#1ed760]" />
+                        {storageMode === 'firestore'
+                          ? 'New Playlist'
+                          : 'New Local Playlist'}
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => void openImportSpotify()}
-                      className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-[#1ed760]/25 text-xs font-semibold text-[#1ed760] cursor-pointer transition-colors"
-                    >
-                      <Download className="w-5 h-5" />
-                      Import from Spotify
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runWhenSignedIn(() => void openImportSpotify())
+                        }
+                        className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-[#1ed760]/25 text-xs font-semibold text-[#1ed760] cursor-pointer transition-colors"
+                      >
+                        <Download className="w-5 h-5" />
+                        Import from Spotify
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => void openImportYouTube()}
-                      className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-rose-500/25 text-xs font-semibold text-rose-300 cursor-pointer transition-colors"
-                    >
-                      <YouTubeIcon className="w-5 h-5" />
-                      Import from YouTube
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runWhenSignedIn(() => void openImportYouTube())
+                        }
+                        className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-rose-500/25 text-xs font-semibold text-rose-300 cursor-pointer transition-colors"
+                      >
+                        <YouTubeIcon className="w-5 h-5" />
+                        Import from YouTube
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => void openImportTidal()}
-                      className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-cyan-400/25 text-xs font-semibold text-cyan-300 cursor-pointer transition-colors"
-                    >
-                      <TidalIcon className="w-5 h-5" />
-                      Import from TIDAL
-                    </button>
-                  </div>
-                )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runWhenSignedIn(() => void openImportTidal())
+                        }
+                        className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-cyan-400/25 text-xs font-semibold text-cyan-300 cursor-pointer transition-colors"
+                      >
+                        <TidalIcon className="w-5 h-5" />
+                        Import from TIDAL
+                      </button>
+                    </div>
+                  ))}
               </div>
             </div>
           )}

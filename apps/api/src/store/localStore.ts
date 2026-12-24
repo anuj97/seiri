@@ -37,10 +37,23 @@ export interface StoredYouTubeAuth {
   updatedAt: string;
 }
 
-interface StoreSnapshot {
+export interface StoreSnapshot {
   tracks: Record<string, CanonicalTrack>;
   playlists: Record<string, LocalPlaylist>;
   checkpoints: Record<string, SyncCheckpoint>;
+  youtubeAuth?: StoredYouTubeAuth | null;
+}
+
+export interface StoreDirtyFlags {
+  tracks: boolean;
+  playlists: boolean;
+  checkpoints: boolean;
+  youtubeAuth: boolean;
+}
+
+export interface LocalLibraryStoreMemoryOptions {
+  mode: 'memory';
+  initialState?: Partial<StoreSnapshot>;
 }
 
 function normalizeLookupKey(title: string, primaryArtist: string): string {
@@ -74,41 +87,84 @@ function readJsonIfExists<T>(filePath: string, fallback: T): T {
 
 export class LocalLibraryStore {
   readonly dataDir: string;
+  private readonly memoryOnly: boolean;
   private readonly tracksPath: string;
   private readonly playlistsPath: string;
   private readonly checkpointsPath: string;
   private readonly youtubeAuthPath: string;
 
   private state: StoreSnapshot;
+  private dirty: StoreDirtyFlags = {
+    tracks: false,
+    playlists: false,
+    checkpoints: false,
+    youtubeAuth: false,
+  };
   private spotifyUriIndex = new Map<string, string>();
   private isrcIndex = new Map<string, string>();
   private youtubeVideoIndex = new Map<string, string>();
   private tidalTrackIdIndex = new Map<string, string>();
   private titleArtistIndex = new Map<string, string>();
 
-  constructor(dataDir: string) {
-    this.dataDir = dataDir;
-    this.tracksPath = path.join(dataDir, 'tracks.json');
-    this.playlistsPath = path.join(dataDir, 'playlists.json');
-    this.checkpointsPath = path.join(dataDir, 'checkpoints.json');
-    this.youtubeAuthPath = path.join(dataDir, 'youtube-auth.json');
+  constructor(dataDirOrOptions: string | LocalLibraryStoreMemoryOptions) {
+    if (typeof dataDirOrOptions === 'string') {
+      this.memoryOnly = false;
+      this.dataDir = dataDirOrOptions;
+      this.tracksPath = path.join(dataDirOrOptions, 'tracks.json');
+      this.playlistsPath = path.join(dataDirOrOptions, 'playlists.json');
+      this.checkpointsPath = path.join(dataDirOrOptions, 'checkpoints.json');
+      this.youtubeAuthPath = path.join(dataDirOrOptions, 'youtube-auth.json');
 
-    this.state = {
-      tracks: readJsonIfExists<Record<string, CanonicalTrack>>(
-        this.tracksPath,
-        {},
-      ),
-      playlists: readJsonIfExists<Record<string, LocalPlaylist>>(
-        this.playlistsPath,
-        {},
-      ),
-      checkpoints: readJsonIfExists<Record<string, SyncCheckpoint>>(
-        this.checkpointsPath,
-        {},
-      ),
-    };
+      this.state = {
+        tracks: readJsonIfExists<Record<string, CanonicalTrack>>(
+          this.tracksPath,
+          {},
+        ),
+        playlists: readJsonIfExists<Record<string, LocalPlaylist>>(
+          this.playlistsPath,
+          {},
+        ),
+        checkpoints: readJsonIfExists<Record<string, SyncCheckpoint>>(
+          this.checkpointsPath,
+          {},
+        ),
+      };
+    } else {
+      this.memoryOnly = true;
+      this.dataDir = '';
+      this.tracksPath = '';
+      this.playlistsPath = '';
+      this.checkpointsPath = '';
+      this.youtubeAuthPath = '';
+      this.state = {
+        tracks: { ...(dataDirOrOptions.initialState?.tracks ?? {}) },
+        playlists: { ...(dataDirOrOptions.initialState?.playlists ?? {}) },
+        checkpoints: { ...(dataDirOrOptions.initialState?.checkpoints ?? {}) },
+        youtubeAuth: dataDirOrOptions.initialState?.youtubeAuth ?? null,
+      };
+    }
     this.normalizeStoredYouTubeUrls();
     this.rebuildIndexes();
+  }
+
+  getSnapshot(): StoreSnapshot {
+    return {
+      tracks: this.state.tracks,
+      playlists: this.state.playlists,
+      checkpoints: this.state.checkpoints,
+      youtubeAuth: this.state.youtubeAuth ?? null,
+    };
+  }
+
+  consumeDirtyFlags(): StoreDirtyFlags {
+    const current = { ...this.dirty };
+    this.dirty = {
+      tracks: false,
+      playlists: false,
+      checkpoints: false,
+      youtubeAuth: false,
+    };
+    return current;
   }
 
   private normalizeStoredYouTubeUrls(): void {
@@ -178,20 +234,32 @@ export class LocalLibraryStore {
   }
 
   private persistTracks(): void {
-    writeJsonAtomic(this.tracksPath, this.state.tracks);
+    this.dirty.tracks = true;
+    if (!this.memoryOnly) {
+      writeJsonAtomic(this.tracksPath, this.state.tracks);
+    }
   }
 
   private persistPlaylists(): void {
-    writeJsonAtomic(this.playlistsPath, this.state.playlists);
+    this.dirty.playlists = true;
+    if (!this.memoryOnly) {
+      writeJsonAtomic(this.playlistsPath, this.state.playlists);
+    }
   }
 
   private persistCheckpoints(): void {
-    writeJsonAtomic(this.checkpointsPath, this.state.checkpoints);
+    this.dirty.checkpoints = true;
+    if (!this.memoryOnly) {
+      writeJsonAtomic(this.checkpointsPath, this.state.checkpoints);
+    }
   }
 
-  // ---- YouTube OAuth Token Storage (strictly 0600 local file) ----
+  // ---- YouTube OAuth Token Storage (strictly 0600 local file or server-only Firestore) ----
 
   getYouTubeAuth(): StoredYouTubeAuth | null {
+    if (this.memoryOnly) {
+      return this.state.youtubeAuth ?? null;
+    }
     return readJsonIfExists<StoredYouTubeAuth | null>(
       this.youtubeAuthPath,
       null,
@@ -199,10 +267,20 @@ export class LocalLibraryStore {
   }
 
   saveYouTubeAuth(auth: StoredYouTubeAuth): void {
+    this.dirty.youtubeAuth = true;
+    if (this.memoryOnly) {
+      this.state.youtubeAuth = auth;
+      return;
+    }
     writeJsonAtomic(this.youtubeAuthPath, auth, 0o600);
   }
 
   clearYouTubeAuth(): void {
+    this.dirty.youtubeAuth = true;
+    if (this.memoryOnly) {
+      this.state.youtubeAuth = null;
+      return;
+    }
     if (fs.existsSync(this.youtubeAuthPath)) {
       fs.unlinkSync(this.youtubeAuthPath);
     }

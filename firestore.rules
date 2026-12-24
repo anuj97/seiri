@@ -1,0 +1,267 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection /users/{userId} -> fields: uid: string (required, immutable, == userId, size <= 128), displayName: string (required, size <= 120), photoURL: string|null (optional, url, size <= 2048), createdAt: string (required, immutable, size <= 40), updatedAt: string (required, size <= 40)
+// - Collection /users_private/{userId} -> fields: uid: string (required, immutable, == userId, size <= 128), email: string (required, valid email, size <= 320), updatedAt: string (required, size <= 40)
+// - Collection /users/{userId}/playlists/{playlistId} -> fields: id: string (required, immutable, == playlistId, size <= 128), ownerId: string (required, immutable, == userId, size <= 128), name: string (required, 1..200), description: string (required, <= 2000), visibility: 'private'|'public', coverImageUrl: string|null (optional, url <= 2048), revision: int >= 1, items: list (<= 5000), links: map (keys only spotify/youtube/tidal), createdAt: string (required, immutable, <= 40), updatedAt: string (required, <= 40)
+// - Collection /users/{userId}/tracks/{trackId} -> fields: id: string (required, immutable, == trackId, size <= 128), ownerId: string (required, immutable, == userId, size <= 128), title: string (required, 1..300), artists: list (<= 50), album: string (required, <= 300), durationMs: number (>= 0), artworkUrl: string|null (optional, url <= 2048), explicit: bool, isrc: string|null (optional, <= 32), releaseDate: string|null (optional, <= 40), spotify/youtube/tidal: map (optional, <= 20 keys each), createdAt: string (required, immutable, <= 40), updatedAt: string (required, <= 40)
+// - Collection /users/{userId}/checkpoints/{checkpointId} -> fields: id: string (required, immutable, == checkpointId, size <= 200), ownerId: string (required, immutable, == userId, size <= 128), localPlaylistId: string (1..128), provider: 'spotify'|'youtube'|'tidal', direction: 'push'|'pull', targetPlaylistId: string (<= 200), pendingAddTrackIds: list (<= 5000), pendingRemovePlaylistItemIds: list (<= 5000), completedCount: number (>= 0), totalCount: number (>= 0), pausedReason: string (<= 500), updatedAt: string (<= 40)
+// - Collections /server_youtube_auth/{userId}, /server_oauth_states/{stateId}, /server_meta/{docId} -> server-only via Firebase Admin SDK (all client access denied)
+//
+// Access Matrix:
+// - /users/{userId} -> get, delete: owner only; list: denied; create: owner only (uid == userId); update: owner only (uid, createdAt immutable)
+// - /users_private/{userId} -> get, delete: owner only; list: denied; create: owner only (uid == userId); update: owner only (uid immutable)
+// - /users/{userId}/playlists/{playlistId} -> get, list, delete: owner only; create: owner only (id == playlistId, ownerId == userId); update: owner only (id, ownerId, createdAt immutable)
+// - /users/{userId}/tracks/{trackId} -> get, list, delete: owner only; create: owner only (id == trackId, ownerId == userId); update: owner only (id, ownerId, createdAt immutable)
+// - /users/{userId}/checkpoints/{checkpointId} -> get, list, delete: owner only; create: owner only (id == checkpointId, ownerId == userId); update: owner only (id, ownerId immutable)
+// - /server_youtube_auth/{userId}, /server_oauth_states/{stateId}, /server_meta/{docId} -> read, write: denied for all clients (Admin SDK only)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 320
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isOptionalNullableUrl(data, field) {
+      return !(field in data) || data[field] == null || data[field] == '' || isValidUrl(data[field]);
+    }
+
+    function isOptionalNullableString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isIsoString(val) {
+      return val is string && val.size() >= 10 && val.size() <= 40;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && isOptionalNullableUrl(data, 'photoURL')
+        && isIsoString(data.createdAt)
+        && isIsoString(data.updatedAt);
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && isValidEmail(data.email)
+        && isIsoString(data.updatedAt);
+    }
+
+    function isValidPlaylist(data, userId, playlistId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'description', 'visibility',
+          'revision', 'items', 'links', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'description', 'visibility',
+          'coverImageUrl', 'revision', 'items', 'links', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == playlistId
+        && data.id.size() >= 1
+        && data.id.size() <= 128
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 200
+        && data.description is string
+        && data.description.size() <= 2000
+        && (data.visibility == 'private' || data.visibility == 'public')
+        && isOptionalNullableUrl(data, 'coverImageUrl')
+        && data.revision is number
+        && data.revision >= 1
+        && data.items is list
+        && data.items.size() <= 5000
+        && data.links is map
+        && data.links.keys().hasOnly(['spotify', 'youtube', 'tidal'])
+        && isIsoString(data.createdAt)
+        && isIsoString(data.updatedAt);
+    }
+
+    function isOptionalBindingMap(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is map && data[field].keys().size() <= 20);
+    }
+
+    function isValidTrack(data, userId, trackId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'artists', 'album',
+          'durationMs', 'explicit', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'artists', 'album',
+          'durationMs', 'artworkUrl', 'explicit', 'isrc', 'releaseDate',
+          'spotify', 'youtube', 'tidal', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == trackId
+        && data.id.size() >= 1
+        && data.id.size() <= 128
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 300
+        && data.artists is list
+        && data.artists.size() <= 50
+        && data.album is string
+        && data.album.size() <= 300
+        && data.durationMs is number
+        && data.durationMs >= 0
+        && isOptionalNullableUrl(data, 'artworkUrl')
+        && data.explicit is bool
+        && isOptionalNullableString(data, 'isrc', 32)
+        && isOptionalNullableString(data, 'releaseDate', 40)
+        && isOptionalBindingMap(data, 'spotify')
+        && isOptionalBindingMap(data, 'youtube')
+        && isOptionalBindingMap(data, 'tidal')
+        && isIsoString(data.createdAt)
+        && isIsoString(data.updatedAt);
+    }
+
+    function isValidCheckpoint(data, userId, checkpointId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'localPlaylistId', 'provider', 'direction',
+          'targetPlaylistId', 'pendingAddTrackIds', 'pendingRemovePlaylistItemIds',
+          'completedCount', 'totalCount', 'pausedReason', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'localPlaylistId', 'provider', 'direction',
+          'targetPlaylistId', 'pendingAddTrackIds', 'pendingRemovePlaylistItemIds',
+          'completedCount', 'totalCount', 'pausedReason', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == checkpointId
+        && data.id.size() >= 1
+        && data.id.size() <= 200
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.localPlaylistId is string
+        && data.localPlaylistId.size() >= 1
+        && data.localPlaylistId.size() <= 128
+        && (data.provider == 'spotify' || data.provider == 'youtube' || data.provider == 'tidal')
+        && (data.direction == 'push' || data.direction == 'pull')
+        && data.targetPlaylistId is string
+        && data.targetPlaylistId.size() <= 200
+        && data.pendingAddTrackIds is list
+        && data.pendingAddTrackIds.size() <= 5000
+        && data.pendingRemovePlaylistItemIds is list
+        && data.pendingRemovePlaylistItemIds.size() <= 5000
+        && data.completedCount is number
+        && data.completedCount >= 0
+        && data.totalCount is number
+        && data.totalCount >= 0
+        && data.pausedReason is string
+        && data.pausedReason.size() <= 500
+        && isIsoString(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow get, delete: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && areImmutableFieldsUnchanged(['uid', 'createdAt']);
+
+      match /playlists/{playlistId} {
+        allow get, list, delete: if isOwner(userId)
+          && resource.data.ownerId == userId;
+        allow create: if isOwner(userId)
+          && isValidPlaylist(request.resource.data, userId, playlistId);
+        allow update: if isOwner(userId)
+          && resource.data.ownerId == userId
+          && isValidPlaylist(request.resource.data, userId, playlistId)
+          && areImmutableFieldsUnchanged(['id', 'ownerId', 'createdAt']);
+      }
+
+      match /tracks/{trackId} {
+        allow get, list, delete: if isOwner(userId)
+          && resource.data.ownerId == userId;
+        allow create: if isOwner(userId)
+          && isValidTrack(request.resource.data, userId, trackId);
+        allow update: if isOwner(userId)
+          && resource.data.ownerId == userId
+          && isValidTrack(request.resource.data, userId, trackId)
+          && areImmutableFieldsUnchanged(['id', 'ownerId', 'createdAt']);
+      }
+
+      match /checkpoints/{checkpointId} {
+        allow get, list, delete: if isOwner(userId)
+          && resource.data.ownerId == userId;
+        allow create: if isOwner(userId)
+          && isValidCheckpoint(request.resource.data, userId, checkpointId);
+        allow update: if isOwner(userId)
+          && resource.data.ownerId == userId
+          && isValidCheckpoint(request.resource.data, userId, checkpointId)
+          && areImmutableFieldsUnchanged(['id', 'ownerId']);
+      }
+    }
+
+    match /users_private/{userId} {
+      allow get, delete: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUserPrivate(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && isValidUserPrivate(request.resource.data, userId)
+        && areImmutableFieldsUnchanged(['uid']);
+    }
+
+    match /server_youtube_auth/{userId} {
+      allow read, write: if false;
+    }
+
+    match /server_oauth_states/{stateId} {
+      allow read, write: if false;
+    }
+
+    match /server_meta/{docId} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

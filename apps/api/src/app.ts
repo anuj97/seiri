@@ -22,6 +22,13 @@ import {
 import { LocalLibraryStore } from './store/localStore.ts';
 import { QuotaLedger } from './store/quotaLedger.ts';
 import {
+  FirestoreBackend,
+  loadFirebaseRuntimeConfig,
+  type AuthenticatedUser,
+  type UserStorePersistence,
+} from './store/firestoreRuntime.ts';
+import { resolveStaticDir, tryServeStatic } from './staticFiles.ts';
+import {
   loadYouTubeAuthConfig,
   YouTubeAuthError,
   YouTubeAuthManager,
@@ -37,10 +44,23 @@ import { SyncCoordinator } from './sync/syncCoordinator.ts';
 export interface ApiServerOptions {
   webOrigin?: string;
   dataDir?: string;
+  staticDir?: string | null;
+  persistence?: UserStorePersistence | null;
   youtubeAuth?: YouTubeAuthManager;
   youtubeClient?: YouTubeApiGateway;
   quotaLedger?: QuotaLedger;
   youtubeRetryDelaysMs?: number[];
+}
+
+interface UserRuntimeContext {
+  uid: string | null;
+  store: LocalLibraryStore;
+  quota: QuotaLedger;
+  youtubeAuth: YouTubeAuthManager;
+  youtubeClient: YouTubeApiGateway;
+  matcher: OfficialYouTubeMatcher;
+  syncCoordinator: SyncCoordinator;
+  loadedAt: number;
 }
 
 function matchPath(
@@ -50,36 +70,175 @@ function matchPath(
   return pathname.match(pattern);
 }
 
-export function createApiServer(options: ApiServerOptions = {}): http.Server {
-  const webOrigin =
-    options.webOrigin ?? process.env.WEB_ORIGIN ?? 'https://127.0.0.1:5173';
-  const envDataDir = process.env.SEIRI_DATA_DIR?.trim();
-  const dataDir =
-    options.dataDir ||
-    envDataDir ||
-    path.resolve(import.meta.dirname, '..', '.data');
+function extractRequestOrigin(
+  req: IncomingMessage,
+  fallbackOrigin: string,
+): string {
+  const host = req.headers['x-forwarded-host'] ?? req.headers.host;
+  if (typeof host === 'string' && host.trim()) {
+    const rawProto = req.headers['x-forwarded-proto'];
+    const proto =
+      typeof rawProto === 'string' && rawProto.trim()
+        ? rawProto.split(',')[0].trim()
+        : host.includes('127.0.0.1') || host.includes('localhost')
+          ? 'http'
+          : 'https';
+    return `${proto}://${host.split(',')[0].trim()}`;
+  }
+  return fallbackOrigin;
+}
 
-  const store = new LocalLibraryStore(dataDir);
-  const quota = options.quotaLedger ?? new QuotaLedger(dataDir);
-  const youtubeAuth =
-    options.youtubeAuth ??
-    new YouTubeAuthManager(loadYouTubeAuthConfig(webOrigin), store, quota);
-  const youtubeClient =
-    options.youtubeClient ?? new OfficialYouTubeClient(youtubeAuth, quota);
-  const matcher = new OfficialYouTubeMatcher(store, youtubeClient, quota);
-  const syncCoordinator = new SyncCoordinator(
-    store,
-    youtubeClient,
-    matcher,
-    quota,
-    options.youtubeRetryDelaysMs,
-  );
+function extractBearerToken(
+  req: IncomingMessage,
+  requestUrl: URL,
+  allowQueryToken: boolean,
+): string | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (token) return token;
+  }
+  if (allowQueryToken) {
+    const qToken = requestUrl.searchParams.get('token')?.trim();
+    if (qToken) return qToken;
+  }
+  return null;
+}
+
+export function createApiServer(options: ApiServerOptions = {}): http.Server {
+  const configuredWebOrigin =
+    options.webOrigin ?? process.env.WEB_ORIGIN?.trim() ?? '';
+  const defaultWebOrigin = configuredWebOrigin || 'https://127.0.0.1:5173';
+  const envDataDir = process.env.SEIRI_DATA_DIR?.trim();
+  const staticDir = resolveStaticDir(options.staticDir);
+
+  let persistence: UserStorePersistence | null = null;
+  if (options.persistence !== undefined) {
+    persistence = options.persistence;
+  } else if (
+    !options.dataDir &&
+    !options.youtubeAuth &&
+    !options.youtubeClient &&
+    (process.env.SEIRI_STORAGE_MODE === 'firestore' ||
+      Boolean(process.env.K_SERVICE))
+  ) {
+    const firebaseConfig = loadFirebaseRuntimeConfig();
+    if (firebaseConfig) {
+      persistence = new FirestoreBackend(firebaseConfig);
+    }
+  }
+
+  let localContext: UserRuntimeContext | null = null;
+  if (!persistence) {
+    const dataDir =
+      options.dataDir ||
+      envDataDir ||
+      path.resolve(import.meta.dirname, '..', '.data');
+    const store = new LocalLibraryStore(dataDir);
+    const quota = options.quotaLedger ?? new QuotaLedger(dataDir);
+    const youtubeAuth =
+      options.youtubeAuth ??
+      new YouTubeAuthManager(
+        loadYouTubeAuthConfig(defaultWebOrigin),
+        store,
+        quota,
+      );
+    const youtubeClient =
+      options.youtubeClient ?? new OfficialYouTubeClient(youtubeAuth, quota);
+    const matcher = new OfficialYouTubeMatcher(store, youtubeClient, quota);
+    const syncCoordinator = new SyncCoordinator(
+      store,
+      youtubeClient,
+      matcher,
+      quota,
+      options.youtubeRetryDelaysMs,
+    );
+    localContext = {
+      uid: null,
+      store,
+      quota,
+      youtubeAuth,
+      youtubeClient,
+      matcher,
+      syncCoordinator,
+      loadedAt: Date.now(),
+    };
+  }
+
+  const userContexts = new Map<string, UserRuntimeContext>();
+  let sharedQuotaPromise: Promise<QuotaLedger> | null = null;
+
+  async function getSharedQuota(): Promise<QuotaLedger> {
+    if (!persistence) {
+      return localContext!.quota;
+    }
+    if (!sharedQuotaPromise) {
+      sharedQuotaPromise = persistence.loadQuotaLedger();
+    }
+    return sharedQuotaPromise;
+  }
+
+  async function getUserContext(
+    uid: string,
+    effectiveOrigin: string,
+  ): Promise<UserRuntimeContext> {
+    const existing = userContexts.get(uid);
+    if (existing) {
+      return existing;
+    }
+    const [store, quota] = await Promise.all([
+      persistence!.loadUserStore(uid),
+      getSharedQuota(),
+    ]);
+    const youtubeAuth = new YouTubeAuthManager(
+      loadYouTubeAuthConfig(configuredWebOrigin || effectiveOrigin),
+      store,
+      quota,
+    );
+    const youtubeClient = new OfficialYouTubeClient(youtubeAuth, quota);
+    const matcher = new OfficialYouTubeMatcher(store, youtubeClient, quota);
+    const syncCoordinator = new SyncCoordinator(
+      store,
+      youtubeClient,
+      matcher,
+      quota,
+      options.youtubeRetryDelaysMs,
+    );
+    const ctx: UserRuntimeContext = {
+      uid,
+      store,
+      quota,
+      youtubeAuth,
+      youtubeClient,
+      matcher,
+      syncCoordinator,
+      loadedAt: Date.now(),
+    };
+    if (userContexts.size >= 100) {
+      const oldestKey = userContexts.keys().next().value;
+      if (oldestKey) userContexts.delete(oldestKey);
+    }
+    userContexts.set(uid, ctx);
+    return ctx;
+  }
+
+  async function flushContext(ctx: UserRuntimeContext): Promise<void> {
+    if (!persistence || !ctx.uid) return;
+    await Promise.all([
+      persistence.flushUserStore(ctx.uid, ctx.store),
+      persistence.flushQuotaLedger(ctx.quota),
+    ]);
+  }
 
   async function handleRequest(
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
-    res.setHeader('Access-Control-Allow-Origin', webOrigin);
+    const method = (req.method ?? 'GET').toUpperCase();
+    const effectiveOrigin = extractRequestOrigin(req, defaultWebOrigin);
+    const corsOrigin = configuredWebOrigin || effectiveOrigin;
+
+    res.setHeader('Access-Control-Allow-Origin', corsOrigin);
     res.setHeader(
       'Access-Control-Allow-Methods',
       'GET, POST, PUT, PATCH, DELETE, OPTIONS',
@@ -89,26 +248,203 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       'Content-Type, Authorization',
     );
 
-    if (req.method === 'OPTIONS') {
+    if (method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
       return;
     }
 
-    const method = (req.method ?? 'GET').toUpperCase();
     const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     const pathname = requestUrl.pathname;
 
-    // ---- Health ----
+    // ---- Serve static frontend bundle for non-API routes (Cloud Run single-service mode) ----
+    if (!pathname.startsWith('/api/')) {
+      if (staticDir && tryServeStatic(staticDir, req, res, pathname)) {
+        return;
+      }
+      sendError(res, 404, `Route not found: ${method} ${pathname}`);
+      return;
+    }
+
+    // ---- Public Health & Auth Config ----
     if (method === 'GET' && pathname === '/api/health') {
-      const health: HealthResponse = {
+      const health: HealthResponse & {
+        storageMode?: 'firestore' | 'local';
+        authRequired?: boolean;
+      } = {
         status: 'ok',
         service: '@seiri/api',
         timestamp: new Date().toISOString(),
+        storageMode: persistence ? 'firestore' : 'local',
+        authRequired: Boolean(persistence),
       };
       sendJson(res, 200, health);
       return;
     }
+
+    if (method === 'GET' && pathname === '/api/auth/config') {
+      sendJson(res, 200, {
+        authRequired: Boolean(persistence),
+        storageMode: persistence ? 'firestore' : 'local',
+      });
+      return;
+    }
+
+    // ---- Public YouTube OAuth Callback (resolves user via durable OAuth state) ----
+    if (method === 'GET' && pathname === '/api/youtube/auth/callback') {
+      const errorParam = requestUrl.searchParams.get('error');
+      const baseRedirect = (configuredWebOrigin || effectiveOrigin).replace(
+        /\/$/,
+        '',
+      );
+      if (errorParam) {
+        sendRedirect(
+          res,
+          `${baseRedirect}/?yt_error=${encodeURIComponent(errorParam)}`,
+        );
+        return;
+      }
+
+      const code = requestUrl.searchParams.get('code') ?? '';
+      const state = requestUrl.searchParams.get('state') ?? '';
+      try {
+        if (persistence) {
+          const uid = await persistence.consumeOAuthState(state);
+          if (!uid) {
+            throw new YouTubeAuthError(
+              'INVALID_STATE',
+              'OAuth state expired or invalid. Please retry connecting YouTube.',
+            );
+          }
+          const ctx = await getUserContext(uid, effectiveOrigin);
+          await ctx.youtubeAuth.handleCallback(code, state, {
+            skipStateValidation: true,
+          });
+          await flushContext(ctx);
+        } else {
+          await localContext!.youtubeAuth.handleCallback(code, state);
+        }
+        sendRedirect(res, `${baseRedirect}/?yt_connected=1`);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'YouTube OAuth callback failed.';
+        sendRedirect(
+          res,
+          `${baseRedirect}/?yt_error=${encodeURIComponent(message)}`,
+        );
+      }
+      return;
+    }
+
+    // ---- Authenticate User & Resolve Context ----
+    let authUser: AuthenticatedUser | null = null;
+    let ctx: UserRuntimeContext;
+    if (persistence) {
+      const isSseRoute =
+        method === 'GET' &&
+        /^\/api\/sync\/jobs\/([^/]+)\/events$/.test(pathname);
+      const token = extractBearerToken(req, requestUrl, isSseRoute);
+      if (!token) {
+        throw new HttpError(401, 'Authentication required. Please sign in.');
+      }
+      try {
+        authUser = await persistence.verifyIdToken(token);
+      } catch {
+        throw new HttpError(
+          401,
+          'Invalid or expired sign-in session. Please sign in again.',
+        );
+      }
+      await persistence.ensureUserProfile(authUser);
+      ctx = await getUserContext(authUser.uid, effectiveOrigin);
+    } else {
+      ctx = localContext!;
+    }
+
+    if (method === 'GET' && pathname === '/api/auth/me') {
+      sendJson(res, 200, {
+        authenticated: Boolean(authUser),
+        user: authUser,
+        storageMode: persistence ? 'firestore' : 'local',
+      });
+      return;
+    }
+
+    const { store, quota, youtubeAuth, youtubeClient, matcher, syncCoordinator } =
+      ctx;
+
+    try {
+      await handleAuthenticatedApiRoute({
+        req,
+        res,
+        method,
+        pathname,
+        store,
+        quota,
+        youtubeAuth,
+        youtubeClient,
+        matcher,
+        syncCoordinator,
+        onOAuthStateCreated:
+          persistence && ctx.uid
+            ? async (state: string) => {
+                await persistence!.saveOAuthState(
+                  state,
+                  ctx.uid!,
+                  Date.now() + 10 * 60 * 1000,
+                );
+              }
+            : undefined,
+        onBackgroundJobStarted:
+          persistence && ctx.uid
+            ? (jobId: string) => {
+                const { unsubscribe } = syncCoordinator.subscribeJob(
+                  jobId,
+                  (event) => {
+                    if (event.status !== 'running') {
+                      unsubscribe();
+                      void flushContext(ctx).catch((err) => {
+                        console.error('Failed to flush background job state:', err);
+                      });
+                    }
+                  },
+                );
+              }
+            : undefined,
+      });
+    } finally {
+      await flushContext(ctx);
+    }
+  }
+
+  async function handleAuthenticatedApiRoute(params: {
+    req: IncomingMessage;
+    res: ServerResponse;
+    method: string;
+    pathname: string;
+    store: LocalLibraryStore;
+    quota: QuotaLedger;
+    youtubeAuth: YouTubeAuthManager;
+    youtubeClient: YouTubeApiGateway;
+    matcher: OfficialYouTubeMatcher;
+    syncCoordinator: SyncCoordinator;
+    onOAuthStateCreated?: (state: string) => Promise<void>;
+    onBackgroundJobStarted?: (jobId: string) => void;
+  }): Promise<void> {
+    const {
+      req,
+      res,
+      method,
+      pathname,
+      store,
+      quota,
+      youtubeAuth,
+      youtubeClient,
+      matcher,
+      syncCoordinator,
+      onOAuthStateCreated,
+      onBackgroundJobStarted,
+    } = params;
 
     // ---- Local Canonical Library Routes ----
     if (method === 'GET' && pathname === '/api/library/playlists') {
@@ -479,35 +815,11 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
     }
 
     if (method === 'GET' && pathname === '/api/youtube/auth/url') {
-      const { url } = youtubeAuth.generateAuthUrl();
+      const { url, state } = youtubeAuth.generateAuthUrl();
+      if (onOAuthStateCreated) {
+        await onOAuthStateCreated(state);
+      }
       sendJson(res, 200, { url });
-      return;
-    }
-
-    if (method === 'GET' && pathname === '/api/youtube/auth/callback') {
-      const errorParam = requestUrl.searchParams.get('error');
-      const baseRedirect = webOrigin.replace(/\/$/, '');
-      if (errorParam) {
-        sendRedirect(
-          res,
-          `${baseRedirect}/?yt_error=${encodeURIComponent(errorParam)}`,
-        );
-        return;
-      }
-
-      const code = requestUrl.searchParams.get('code') ?? '';
-      const state = requestUrl.searchParams.get('state') ?? '';
-      try {
-        await youtubeAuth.handleCallback(code, state);
-        sendRedirect(res, `${baseRedirect}/?yt_connected=1`);
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'YouTube OAuth callback failed.';
-        sendRedirect(
-          res,
-          `${baseRedirect}/?yt_error=${encodeURIComponent(message)}`,
-        );
-      }
       return;
     }
 
@@ -602,6 +914,7 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         throw new HttpError(400, 'localPlaylistId is required.');
       }
       const started = syncCoordinator.startYouTubePush(body);
+      onBackgroundJobStarted?.(started.jobId);
       sendJson(res, 202, started);
       return;
     }

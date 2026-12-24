@@ -1,7 +1,9 @@
 import {
   AlertTriangle,
+  Cloud,
   Database,
   Disc3,
+  LogIn,
   LogOut,
   Menu,
   RefreshCw,
@@ -15,7 +17,20 @@ import type {
   YouTubeAuthStatus,
 } from '../types/playlist';
 
+export interface AccountUserSummary {
+  uid: string;
+  displayName: string;
+  email: string | null;
+  photoURL: string | null;
+}
+
 interface TopBarProps {
+  authRequired?: boolean;
+  storageMode?: 'firestore' | 'local';
+  accountUser?: AccountUserSummary | null;
+  isSigningIn?: boolean;
+  onSignIn?: () => void;
+  onSignOut?: () => void;
   spotifyUser: UserProfile | null;
   youtubeAuth: YouTubeAuthStatus | null;
   tidalUser: TidalUserProfile | null;
@@ -32,6 +47,12 @@ interface TopBarProps {
 }
 
 export function TopBar({
+  authRequired = false,
+  storageMode = 'local',
+  accountUser = null,
+  isSigningIn = false,
+  onSignIn,
+  onSignOut,
   spotifyUser,
   youtubeAuth,
   tidalUser,
@@ -67,14 +88,67 @@ export function TopBar({
               Seiri
             </span>
             <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-zinc-300">
-              <Database className="w-3 h-3 text-[#1ed760]" />
-              Local Source of Truth
+              {storageMode === 'firestore' ? (
+                <>
+                  <Cloud className="w-3 h-3 text-sky-400" />
+                  Cloud Library (Firestore)
+                </>
+              ) : (
+                <>
+                  <Database className="w-3 h-3 text-[#1ed760]" />
+                  Local Source of Truth
+                </>
+              )}
             </span>
           </div>
         </div>
       </div>
 
       <div className="flex items-center gap-2">
+        {/* Account Auth Pill */}
+        {accountUser ? (
+          <div
+            title={accountUser.email ?? accountUser.displayName}
+            className="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-1 rounded-full bg-white/[0.06] border border-white/15 text-xs"
+          >
+            {accountUser.photoURL ? (
+              <img
+                src={accountUser.photoURL}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="w-4 h-4 rounded-full object-cover"
+              />
+            ) : (
+              <span className="w-4 h-4 rounded-full bg-sky-500/30 text-sky-200 text-[10px] font-bold flex items-center justify-center">
+                {accountUser.displayName.charAt(0).toUpperCase()}
+              </span>
+            )}
+            <span className="text-zinc-200 font-medium max-w-[110px] truncate hidden md:inline">
+              {accountUser.displayName}
+            </span>
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                title="Sign out"
+                className="p-1 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        ) : authRequired && onSignIn ? (
+          <button
+            type="button"
+            onClick={onSignIn}
+            disabled={isSigningIn}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#0b0d10] hover:bg-zinc-200 text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            {isSigningIn ? 'Signing in…' : 'Sign in with Google'}
+          </button>
+        ) : null}
+
         {/* Spotify Connection Pill */}
         {spotifyUser ? (
           <div className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-[#1ed760]/10 border border-[#1ed760]/25 text-xs">

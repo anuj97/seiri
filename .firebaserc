@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "brave-nimbus-8tpdm",
+    "production": "brave-nimbus-8tpdm"
+  }
+}
