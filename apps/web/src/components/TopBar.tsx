@@ -3,8 +3,8 @@ import {
   Cloud,
   Database,
   Disc3,
-  LogIn,
   LogOut,
+  Mail,
   Menu,
   RefreshCw,
 } from 'lucide-react';
@@ -142,10 +142,10 @@ export function TopBar({
             type="button"
             onClick={onSignIn}
             disabled={isSigningIn}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#0b0d10] hover:bg-zinc-200 text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1ed760] text-[#0b0d10] hover:bg-[#1fdf64] text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
           >
-            <LogIn className="w-3.5 h-3.5" />
-            {isSigningIn ? 'Signing in…' : 'Sign in with Google'}
+            <Mail className="w-3.5 h-3.5" />
+            {isSigningIn ? 'Signing in…' : 'Sign in with Email'}
           </button>
         ) : null}
 

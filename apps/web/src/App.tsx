@@ -5,20 +5,20 @@ import {
   Database,
   Disc3,
   Download,
-  ExternalLink,
-  LogIn,
   Plus,
 } from 'lucide-react';
 import { YouTubeIcon } from './components/YouTubeIcon';
 import { TidalIcon } from './components/TidalIcon';
 import {
   auth,
+  clearPendingSignInEmail,
+  completeEmailLinkSignIn,
+  formatFirebaseAuthError,
   getFirebaseIdToken,
-  getStandaloneSignInUrl,
-  isEmbeddedPreview,
-  isPopupFallbackError,
+  getPendingSignInEmail,
+  isCurrentUrlEmailSignInLink,
   onAuthStateChanged,
-  signInWithGoogle,
+  sendEmailLoginLink,
   signOutFirebase,
   syncUserProfileToFirestore,
   type User as FirebaseAuthUser,
@@ -81,6 +81,7 @@ import type {
   YouTubePlaylistSummary,
 } from './types/playlist';
 import { TopBar, type AccountUserSummary } from './components/TopBar';
+import { EmailSignInCard } from './components/EmailSignInCard';
 import { PlaylistSidebar } from './components/PlaylistSidebar';
 import { PlaylistHeader } from './components/PlaylistHeader';
 import { TrackTable } from './components/TrackTable';
@@ -159,10 +160,10 @@ export function App() {
   );
   const [authReady, setAuthReady] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [emailLinkSentTo, setEmailLinkSentTo] = useState<string | null>(null);
+  const [needsEmailConfirmation, setNeedsEmailConfirmation] = useState(false);
   const [authBannerError, setAuthBannerError] = useState<string | null>(null);
-  const [showOpenInBrowserLink, setShowOpenInBrowserLink] = useState(() =>
-    isEmbeddedPreview(),
-  );
+  const emailInputRef = useRef<HTMLInputElement | null>(null);
 
   // Local Canonical Library State (Source of Truth)
   const [playlists, setPlaylists] = useState<LocalPlaylistSummary[]>([]);
@@ -284,35 +285,65 @@ export function App() {
     };
   }, [firebaseUser]);
 
-  const handleGoogleSignIn = useCallback(async (): Promise<boolean> => {
-    setIsSigningIn(true);
-    setAuthBannerError(null);
-    try {
-      const user = await signInWithGoogle();
-      if (!user) return false;
-      setAuthTokenProvider(getFirebaseIdToken);
-      setFirebaseUser(user);
-      pushToast('success', 'Signed in', user.email ?? user.displayName ?? undefined);
-      return true;
-    } catch (err) {
-      if (isPopupFallbackError(err) || isEmbeddedPreview()) {
-        setShowOpenInBrowserLink(true);
+  const focusEmailSignIn = useCallback(() => {
+    emailInputRef.current?.focus();
+    emailInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, []);
+
+  const handleSendEmailLink = useCallback(
+    async (email: string) => {
+      setIsSigningIn(true);
+      setAuthBannerError(null);
+      try {
+        const sentEmail = await sendEmailLoginLink(email);
+        setEmailLinkSentTo(sentEmail);
+        setNeedsEmailConfirmation(false);
+        pushToast(
+          'success',
+          'Login link sent',
+          `Check ${sentEmail} for your one-time sign-in link.`,
+        );
+      } catch (err) {
+        const message = formatFirebaseAuthError(err);
+        setAuthBannerError(message);
+        pushToast('error', 'Could not send login link', message);
+      } finally {
+        setIsSigningIn(false);
       }
-      const message =
-        err instanceof Error ? err.message : 'Google Sign-In failed.';
-      setAuthBannerError(message);
-      pushToast('error', 'Sign-in failed', message);
-      return false;
-    } finally {
-      setIsSigningIn(false);
-    }
-  }, [pushToast]);
+    },
+    [pushToast],
+  );
+
+  const handleConfirmEmailLink = useCallback(
+    async (email: string) => {
+      setIsSigningIn(true);
+      setAuthBannerError(null);
+      try {
+        const user = await completeEmailLinkSignIn(email);
+        setAuthTokenProvider(getFirebaseIdToken);
+        setFirebaseUser(user);
+        setNeedsEmailConfirmation(false);
+        setEmailLinkSentTo(null);
+        pushToast('success', 'Signed in', user.email ?? undefined);
+      } catch (err) {
+        const message = formatFirebaseAuthError(err);
+        setAuthBannerError(message);
+        pushToast('error', 'Sign-in link failed', message);
+      } finally {
+        setIsSigningIn(false);
+      }
+    },
+    [pushToast],
+  );
 
   const handleFirebaseSignOut = useCallback(async () => {
     try {
       await signOutFirebase();
       setAuthTokenProvider(null);
       setFirebaseUser(null);
+      setEmailLinkSentTo(null);
+      setNeedsEmailConfirmation(false);
+      setAuthBannerError(null);
       setPlaylists([]);
       setSelectedPlaylistId(null);
       setActivePlaylist(null);
@@ -334,11 +365,14 @@ export function App() {
         action();
         return;
       }
-      void handleGoogleSignIn().then((ok) => {
-        if (ok) action();
-      });
+      pushToast(
+        'info',
+        'Sign in with email first',
+        'Enter your email address to receive a passwordless login link.',
+      );
+      focusEmailSignIn();
     },
-    [authRequired, firebaseUser, handleGoogleSignIn],
+    [authRequired, firebaseUser, focusEmailSignIn, pushToast],
   );
 
   const selectedSummary = useMemo(
@@ -429,7 +463,7 @@ export function App() {
     }
   }, []);
 
-  // Track Firebase Auth session & server storage/auth mode
+  // Track Firebase Auth session, complete email login links, & fetch server auth config
   useEffect(() => {
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -438,11 +472,38 @@ export function App() {
       setAuthTokenProvider(user ? getFirebaseIdToken : null);
       setAuthReady(true);
       if (user) {
+        setNeedsEmailConfirmation(false);
+        setEmailLinkSentTo(null);
         void syncUserProfileToFirestore(user).catch((err) => {
           console.error('Could not sync user profile to Firestore:', err);
         });
       }
     });
+
+    if (isCurrentUrlEmailSignInLink()) {
+      const savedEmail = getPendingSignInEmail();
+      if (savedEmail) {
+        setIsSigningIn(true);
+        void completeEmailLinkSignIn(savedEmail)
+          .then((user) => {
+            if (!active) return;
+            setAuthTokenProvider(getFirebaseIdToken);
+            setFirebaseUser(user);
+            pushToast('success', 'Signed in', user.email ?? undefined);
+          })
+          .catch((err) => {
+            if (!active) return;
+            const message = formatFirebaseAuthError(err);
+            setAuthBannerError(message);
+            pushToast('error', 'Sign-in link failed', message);
+          })
+          .finally(() => {
+            if (active) setIsSigningIn(false);
+          });
+      } else {
+        setNeedsEmailConfirmation(true);
+      }
+    }
 
     void seiriApi.getAuthConfig().then((cfg) => {
       if (active) setServerAuthConfig(cfg);
@@ -452,7 +513,7 @@ export function App() {
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [pushToast]);
 
   // Load library once server auth config and Firebase auth state are resolved
   useEffect(() => {
@@ -1376,7 +1437,7 @@ export function App() {
         storageMode={storageMode}
         accountUser={accountUser}
         isSigningIn={isSigningIn}
-        onSignIn={() => void handleGoogleSignIn()}
+        onSignIn={focusEmailSignIn}
         onSignOut={() => void handleFirebaseSignOut()}
         spotifyUser={spotifyUser}
         youtubeAuth={youtubeAuth}
@@ -1399,46 +1460,6 @@ export function App() {
         onDisconnectTidal={handleDisconnectTidal}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
       />
-
-      {(authBannerError ||
-        (authRequired && !firebaseUser && showOpenInBrowserLink)) && (
-        <div
-          role="alert"
-          className="px-4 py-2.5 bg-amber-500/12 border-b border-amber-500/30 text-amber-100 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="font-semibold text-amber-300 shrink-0">
-              Sign-in notice:
-            </span>
-            <span className="text-amber-100/90">
-              {authBannerError ??
-                'Google Sign-In popups may be blocked inside embedded preview frames. Open Seiri directly in a browser tab to sign in.'}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {showOpenInBrowserLink && (
-              <a
-                href={getStandaloneSignInUrl()}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-100 font-semibold transition-colors"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Open in Browser to Sign In
-              </a>
-            )}
-            {authBannerError && (
-              <button
-                type="button"
-                onClick={() => setAuthBannerError(null)}
-                className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-amber-200 cursor-pointer"
-              >
-                Dismiss
-              </button>
-            )}
-          </div>
-        </div>
-      )}
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <PlaylistSidebar
@@ -1517,7 +1538,7 @@ export function App() {
                         ? 'Loading your cloud library…'
                         : 'Loading your local library…'
                       : authRequired && !firebaseUser
-                        ? 'Sign in to your Cloud Playlist Studio'
+                        ? 'Sign in to Seiri'
                         : storageMode === 'firestore'
                           ? 'Cloud Playlist Studio'
                           : 'Local-First Playlist Studio'}
@@ -1530,9 +1551,9 @@ export function App() {
                         <code className="font-mono text-zinc-300">
                           Cloud Firestore
                         </code>
-                        . Sign in with Google to create playlists, import from
-                        Spotify, YouTube Music, or TIDAL, and sync whenever you
-                        choose.
+                        . Sign in with a one-time email login link to create
+                        playlists, import from Spotify, YouTube Music, or TIDAL,
+                        and sync whenever you choose.
                       </>
                     ) : (
                       <>
@@ -1551,30 +1572,21 @@ export function App() {
                 {!isLoadingLibrary &&
                   (!authRequired || authReady) &&
                   (authRequired && !firebaseUser ? (
-                    <div className="flex flex-col items-center gap-3 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => void handleGoogleSignIn()}
-                        disabled={isSigningIn}
-                        className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#1ed760] hover:bg-[#1fdf64] text-[#0b0d10] text-sm font-semibold cursor-pointer transition-colors disabled:opacity-60"
-                      >
-                        <LogIn className="w-4 h-4" />
-                        {isSigningIn
-                          ? 'Signing in with Google…'
-                          : 'Sign in with Google'}
-                      </button>
-                      {showOpenInBrowserLink && (
-                        <a
-                          href={getStandaloneSignInUrl()}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-xs text-zinc-300 hover:text-white underline underline-offset-4"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          Open in Browser to Sign In
-                        </a>
-                      )}
-                    </div>
+                    <EmailSignInCard
+                      inputRef={emailInputRef}
+                      isSubmitting={isSigningIn}
+                      sentToEmail={emailLinkSentTo}
+                      needsEmailConfirmation={needsEmailConfirmation}
+                      errorMessage={authBannerError}
+                      onSendLink={handleSendEmailLink}
+                      onConfirmEmailLink={handleConfirmEmailLink}
+                      onResetSentState={() => {
+                        clearPendingSignInEmail();
+                        setEmailLinkSentTo(null);
+                        setNeedsEmailConfirmation(false);
+                        setAuthBannerError(null);
+                      }}
+                    />
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2">
                       <button
