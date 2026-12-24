@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SpotifyApi } from '@spotify/web-api-ts-sdk';
 import { Database, Disc3, Download, Plus } from 'lucide-react';
 import { YouTubeIcon } from './components/YouTubeIcon';
+import { TidalIcon } from './components/TidalIcon';
 import {
   authenticateWithSdk,
   consumeOAuthErrorFromUrl,
@@ -11,6 +12,22 @@ import {
   signOutSpotifySdk,
 } from './lib/spotifyClient';
 import { getStoredClientId, saveClientId } from './lib/spotifyConfig';
+import {
+  consumeTidalOAuthErrorFromUrl,
+  createTidalApiClient,
+  finalizeTidalLoginOnce,
+  getTidalOAuthCallbackQuery,
+  hasCachedTidalSession,
+  signOutTidal,
+  startTidalLogin,
+} from './lib/tidalClient';
+import {
+  getStoredTidalClientId,
+  parseTidalTrackId,
+  saveTidalClientId,
+} from './lib/tidalConfig';
+import type { HydratedTidalTrack } from './lib/tidalJsonApi';
+import { TidalPlaylistService } from './lib/tidalService';
 import { SpotifyPlaylistService } from './lib/playlistService';
 import { seiriApi } from './lib/seiriApiClient';
 import {
@@ -31,6 +48,9 @@ import type {
   RemoteSpotifyTrackSnapshot,
   SearchTrackResult,
   SyncDirection,
+  SyncProvider,
+  TidalPlaylistSummary,
+  TidalUserProfile,
   ToastMessage,
   UserProfile,
   YouTubeAuthStatus,
@@ -50,6 +70,7 @@ import { ProviderConnectModal } from './components/ProviderConnectModal';
 import { ImportPlaylistsModal } from './components/ImportPlaylistsModal';
 import { YouTubeSyncModal } from './components/YouTubeSyncModal';
 import { SpotifySyncModal } from './components/SpotifySyncModal';
+import { TidalSyncModal } from './components/TidalSyncModal';
 import { PinTrackBindingModal } from './components/PinTrackBindingModal';
 
 function consumeYouTubeCallbackParams(): {
@@ -85,6 +106,7 @@ function buildLocalExportCsv(playlist: HydratedLocalPlaylist): string {
     'ISRC',
     'Spotify URI',
     'YouTube URL',
+    'TIDAL URL',
     'Added At',
   ];
   const rows = playlist.hydratedItems.map((entry) => [
@@ -96,6 +118,7 @@ function buildLocalExportCsv(playlist: HydratedLocalPlaylist): string {
     entry.track.isrc ?? '',
     entry.track.spotify?.uri ?? '',
     entry.track.youtube?.externalUrl ?? '',
+    entry.track.tidal?.externalUrl ?? '',
     entry.addedAt,
   ]);
   return [header, ...rows]
@@ -146,14 +169,24 @@ export function App() {
     YouTubePlaylistSummary[]
   >([]);
 
-  // Modals & Drawers
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [connectModal, setConnectModal] = useState<
-    'spotify' | 'youtube' | null
-  >(null);
-  const [importModal, setImportModal] = useState<'spotify' | 'youtube' | null>(
+  // TIDAL Official SDK Connection State
+  const [storedTidalClientId, setStoredTidalClientId] = useState(() =>
+    getStoredTidalClientId(),
+  );
+  const [tidalService, setTidalService] = useState<TidalPlaylistService | null>(
     null,
   );
+  const [tidalUser, setTidalUser] = useState<TidalUserProfile | null>(null);
+  const [tidalError, setTidalError] = useState<string | null>(null);
+  const [isConnectingTidal, setIsConnectingTidal] = useState(false);
+  const [remoteTidalPlaylists, setRemoteTidalPlaylists] = useState<
+    TidalPlaylistSummary[]
+  >([]);
+
+  // Modals & Drawers
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [connectModal, setConnectModal] = useState<SyncProvider | null>(null);
+  const [importModal, setImportModal] = useState<SyncProvider | null>(null);
   const [isLoadingRemoteList, setIsLoadingRemoteList] = useState(false);
   const [importingId, setImportingId] = useState<string | null>(null);
 
@@ -173,6 +206,10 @@ export function App() {
     direction: SyncDirection;
   }>({ open: false, direction: 'push' });
   const [spotifySyncModal, setSpotifySyncModal] = useState<{
+    open: boolean;
+    direction: SyncDirection;
+  }>({ open: false, direction: 'push' });
+  const [tidalSyncModal, setTidalSyncModal] = useState<{
     open: boolean;
     direction: SyncDirection;
   }>({ open: false, direction: 'push' });
@@ -343,6 +380,60 @@ export function App() {
 
     void bootstrapSpotify();
 
+    async function bootstrapTidal() {
+      const oauthError = consumeTidalOAuthErrorFromUrl();
+      if (oauthError) {
+        if (active) {
+          setTidalError(
+            oauthError === 'access_denied'
+              ? 'TIDAL authorization was cancelled.'
+              : `TIDAL OAuth error: ${oauthError}`,
+          );
+          pushToast('error', 'TIDAL sign-in failed', oauthError);
+        }
+        return;
+      }
+
+      const clientId = getStoredTidalClientId();
+      if (!clientId) return;
+
+      const callbackQuery = getTidalOAuthCallbackQuery();
+      try {
+        if (callbackQuery) {
+          await finalizeTidalLoginOnce(clientId, callbackQuery);
+        } else {
+          const hasSession = await hasCachedTidalSession(clientId);
+          if (!hasSession) return;
+        }
+
+        const service = new TidalPlaylistService(createTidalApiClient());
+        const profile = await service.getCurrentUser();
+        if (!active) return;
+
+        setTidalService(service);
+        setTidalUser(profile);
+        setTidalError(null);
+        if (callbackQuery) {
+          pushToast(
+            'success',
+            'TIDAL connected',
+            `Signed in as ${profile.username} (${profile.countryCode}).`,
+          );
+        }
+      } catch (err) {
+        if (!active) return;
+        signOutTidal();
+        const message =
+          err instanceof Error ? err.message : 'TIDAL session expired.';
+        setTidalError(message);
+        if (callbackQuery) {
+          pushToast('error', 'TIDAL sign-in failed', message);
+        }
+      }
+    }
+
+    void bootstrapTidal();
+
     return () => {
       active = false;
     };
@@ -424,6 +515,35 @@ export function App() {
     }
   };
 
+  const handleConnectTidal = async (clientId: string) => {
+    setIsConnectingTidal(true);
+    setTidalError(null);
+    saveTidalClientId(clientId);
+    setStoredTidalClientId(clientId);
+
+    try {
+      const authUrl = await startTidalLogin(clientId);
+      window.location.href = authUrl;
+    } catch (err) {
+      setTidalError(
+        err instanceof Error ? err.message : 'TIDAL authorization failed.',
+      );
+      setIsConnectingTidal(false);
+    }
+  };
+
+  const handleDisconnectTidal = () => {
+    signOutTidal();
+    setTidalService(null);
+    setTidalUser(null);
+    setRemoteTidalPlaylists([]);
+    pushToast(
+      'info',
+      'TIDAL disconnected',
+      'Your local playlists remain intact.',
+    );
+  };
+
   // ---- Import Modals ----
 
   const openImportSpotify = async () => {
@@ -459,6 +579,27 @@ export function App() {
       pushToast(
         'error',
         'Could not load YouTube playlists',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setIsLoadingRemoteList(false);
+    }
+  };
+
+  const openImportTidal = async () => {
+    if (!tidalService || !tidalUser) {
+      setConnectModal('tidal');
+      return;
+    }
+    setImportModal('tidal');
+    setIsLoadingRemoteList(true);
+    try {
+      const list = await tidalService.getAllPlaylists(tidalUser.countryCode);
+      setRemoteTidalPlaylists(list);
+    } catch (err) {
+      pushToast(
+        'error',
+        'Could not load TIDAL playlists',
         err instanceof Error ? err.message : undefined,
       );
     } finally {
@@ -556,6 +697,52 @@ export function App() {
     }
   };
 
+  const handleImportTidalPlaylist = async (
+    tdPl: TidalPlaylistSummary,
+    linkToActiveLocal: boolean,
+  ) => {
+    if (!tidalService || !tidalUser) return;
+    setImportingId(tdPl.id);
+    try {
+      const tracks = await tidalService.getPlaylistTracks(
+        tdPl.id,
+        tidalUser.countryCode,
+      );
+
+      const res = await seiriApi.importTidalPlaylist({
+        tidalPlaylistId: tdPl.id,
+        name: tdPl.name,
+        description: tdPl.description,
+        accessType: tdPl.accessType,
+        lastModifiedAt: tdPl.lastModifiedAt,
+        coverImageUrl: tdPl.coverImageUrl,
+        externalUrl: tdPl.externalUrl,
+        tracks,
+        linkToLocalPlaylistId:
+          linkToActiveLocal && activePlaylist ? activePlaylist.id : undefined,
+      });
+
+      await refreshLocalLibrary(res.playlist.id);
+      setActivePlaylist(res.playlist);
+      setImportModal(null);
+      pushToast(
+        'success',
+        linkToActiveLocal ? 'TIDAL playlist linked' : 'Imported from TIDAL',
+        linkToActiveLocal
+          ? `Linked “${tdPl.name}” — cross-matched ${res.crossLinkedCount} tracks via ISRC & metadata.`
+          : `“${res.playlist.name}” (${res.playlist.hydratedItems.length} tracks) is saved locally.`,
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'TIDAL import failed',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setImportingId(null);
+    }
+  };
+
   // ---- Open Sync Modals ----
 
   const handleOpenSpotifySync = async (direction: SyncDirection) => {
@@ -587,6 +774,24 @@ export function App() {
       pushToast(
         'error',
         'Could not fetch YouTube playlists',
+        err instanceof Error ? err.message : undefined,
+      );
+    }
+  };
+
+  const handleOpenTidalSync = async (direction: SyncDirection) => {
+    if (!tidalService || !tidalUser) {
+      setConnectModal('tidal');
+      return;
+    }
+    try {
+      const list = await tidalService.getAllPlaylists(tidalUser.countryCode);
+      setRemoteTidalPlaylists(list);
+      setTidalSyncModal({ open: true, direction });
+    } catch (err) {
+      pushToast(
+        'error',
+        'Could not fetch TIDAL playlists',
         err instanceof Error ? err.message : undefined,
       );
     }
@@ -731,7 +936,7 @@ export function App() {
       pushToast(
         'success',
         'Local track order saved',
-        'Push to Spotify or YouTube whenever ready.',
+        'Push to Spotify, YouTube Music, or TIDAL whenever ready.',
       );
     } catch (err) {
       pushToast(
@@ -823,7 +1028,7 @@ export function App() {
       pushToast(
         'success',
         'Local playlist deleted',
-        `Deleted “${target.name}” locally (remote Spotify/YouTube playlists were untouched).`,
+        `Deleted “${target.name}” locally (remote Spotify/YouTube/TIDAL playlists were untouched).`,
       );
     } catch (err) {
       pushToast(
@@ -836,15 +1041,21 @@ export function App() {
     }
   };
 
-  const handleUnlinkProvider = async (provider: 'spotify' | 'youtube') => {
+  const handleUnlinkProvider = async (provider: SyncProvider) => {
     if (!activePlaylist) return;
     setIsMutating(true);
     try {
       const res = await seiriApi.unlinkProvider(activePlaylist.id, provider);
       applyPlaylistMutationResult(res);
+      const providerLabel =
+        provider === 'spotify'
+          ? 'Spotify'
+          : provider === 'tidal'
+            ? 'TIDAL'
+            : 'YouTube';
       pushToast(
         'info',
-        `Unlinked ${provider === 'spotify' ? 'Spotify' : 'YouTube'}`,
+        `Unlinked ${providerLabel}`,
         'Local playlist and tracks remain intact.',
       );
     } catch (err) {
@@ -895,6 +1106,67 @@ export function App() {
       await loadActivePlaylist(activePlaylist.id);
     }
     pushToast('success', 'Spotify track pinned');
+  };
+
+  const handlePinTidalByUrlOrId = async (trackId: string, urlOrId: string) => {
+    const parsedId = parseTidalTrackId(urlOrId);
+    if (!parsedId) {
+      throw new Error(
+        'Invalid TIDAL track URL or ID (expected https://listen.tidal.com/track/<id> or numeric ID).',
+      );
+    }
+
+    let hydrated: HydratedTidalTrack | undefined;
+    if (tidalService && tidalUser) {
+      const fetched = await tidalService.getTracksByIds(
+        [parsedId],
+        tidalUser.countryCode,
+      );
+      hydrated = fetched.get(parsedId);
+    }
+
+    const updatedTrack = await seiriApi.pinTidalToTrack({
+      trackId,
+      id: parsedId,
+      title: hydrated?.title,
+      artists: hydrated?.artists,
+      album: hydrated?.album,
+      durationMs: hydrated?.durationMs,
+      isrc: hydrated?.isrc,
+      artworkUrl: hydrated?.artworkUrl,
+      externalUrl: hydrated?.externalUrl,
+      matchedBy: 'manual',
+      confidence: 1,
+    });
+    setPinTrackTarget(updatedTrack);
+    if (activePlaylist) {
+      await loadActivePlaylist(activePlaylist.id);
+    }
+    pushToast('success', 'TIDAL track pinned');
+  };
+
+  const handlePinTidalMatch = async (
+    trackId: string,
+    match: HydratedTidalTrack,
+  ) => {
+    const updatedTrack = await seiriApi.pinTidalToTrack({
+      trackId,
+      id: match.id,
+      title: match.title,
+      artists: match.artists,
+      album: match.album,
+      durationMs: match.durationMs,
+      isrc: match.isrc,
+      artworkUrl: match.artworkUrl,
+      externalUrl: match.externalUrl,
+      matchedBy: 'manual',
+      confidence: 1,
+    });
+    setPinTrackTarget(updatedTrack);
+    if (activePlaylist) {
+      await loadActivePlaylist(activePlaylist.id);
+    }
+    pushToast('success', 'TIDAL track pinned');
   };
 
   // Selection with Shift+Click
@@ -949,6 +1221,7 @@ export function App() {
       <TopBar
         spotifyUser={spotifyUser}
         youtubeAuth={youtubeAuth}
+        tidalUser={tidalUser}
         quotaStatus={quotaStatus}
         isRefreshing={isLoadingLibrary || isLoadingActive}
         onRefresh={() => {
@@ -960,6 +1233,8 @@ export function App() {
         onDisconnectSpotify={handleDisconnectSpotify}
         onOpenConnectYouTube={() => setConnectModal('youtube')}
         onDisconnectYouTube={() => void handleDisconnectYouTube()}
+        onOpenConnectTidal={() => setConnectModal('tidal')}
+        onDisconnectTidal={handleDisconnectTidal}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
       />
 
@@ -974,6 +1249,7 @@ export function App() {
           onCreateNew={() => setPlaylistModal('create')}
           onImportSpotify={() => void openImportSpotify()}
           onImportYouTube={() => void openImportYouTube()}
+          onImportTidal={() => void openImportTidal()}
         />
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0b0d10]">
@@ -993,6 +1269,7 @@ export function App() {
                 onRequestDelete={() => setDeleteConfirmOpen(true)}
                 onOpenSpotifySync={(dir) => void handleOpenSpotifySync(dir)}
                 onOpenYouTubeSync={(dir) => void handleOpenYouTubeSync(dir)}
+                onOpenTidalSync={(dir) => void handleOpenTidalSync(dir)}
                 onUnlinkProvider={(provider) =>
                   void handleUnlinkProvider(provider)
                 }
@@ -1036,13 +1313,14 @@ export function App() {
                     <code className="font-mono text-zinc-300">
                       apps/api/.data/
                     </code>
-                    . Import from Spotify or YouTube, edit locally, and push or
-                    pull with official SDKs whenever you choose.
+                    . Import from Spotify, YouTube Music, or TIDAL, edit
+                    locally, and push or pull with official SDKs whenever you
+                    choose.
                   </p>
                 </div>
 
                 {!isLoadingLibrary && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2">
                     <button
                       type="button"
                       onClick={() => setPlaylistModal('create')}
@@ -1069,6 +1347,15 @@ export function App() {
                       <YouTubeIcon className="w-5 h-5" />
                       Import from YouTube
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void openImportTidal()}
+                      className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-cyan-400/25 text-xs font-semibold text-cyan-300 cursor-pointer transition-colors"
+                    >
+                      <TidalIcon className="w-5 h-5" />
+                      Import from TIDAL
+                    </button>
                   </div>
                 )}
               </div>
@@ -1085,10 +1372,14 @@ export function App() {
         isConnectingSpotify={isConnectingSpotify}
         youtubeAuth={youtubeAuth}
         isConnectingYouTube={isConnectingYouTube}
+        initialTidalClientId={storedTidalClientId}
+        tidalError={tidalError}
+        isConnectingTidal={isConnectingTidal}
         onClose={() => setConnectModal(null)}
         onConnectSpotify={(id) => void handleConnectSpotify(id)}
         onConnectYouTube={() => void handleConnectYouTube()}
         onRefreshYouTubeStatus={() => void refreshYouTubeStatus()}
+        onConnectTidal={(id) => void handleConnectTidal(id)}
       />
 
       <ImportPlaylistsModal
@@ -1096,11 +1387,13 @@ export function App() {
         activeLocalPlaylistName={activePlaylist?.name ?? null}
         spotifyPlaylists={remoteSpotifyPlaylists}
         youtubePlaylists={remoteYouTubePlaylists}
+        tidalPlaylists={remoteTidalPlaylists}
         isLoadingRemote={isLoadingRemoteList}
         importingId={importingId}
         onClose={() => setImportModal(null)}
         onImportSpotify={handleImportSpotifyPlaylist}
         onImportYouTube={handleImportYouTubePlaylist}
+        onImportTidal={handleImportTidalPlaylist}
       />
 
       {activePlaylist && (
@@ -1109,14 +1402,24 @@ export function App() {
             open={addTracksOpen}
             playlistName={activePlaylist.name}
             spotifyConnected={Boolean(spotifyService)}
+            tidalConnected={Boolean(tidalService)}
             onClose={() => setAddTracksOpen(false)}
             onConnectSpotify={() => {
               setAddTracksOpen(false);
               setConnectModal('spotify');
             }}
+            onConnectTidal={() => {
+              setAddTracksOpen(false);
+              setConnectModal('tidal');
+            }}
             onSearchSpotify={
               spotifyService
                 ? (q, offset) => spotifyService.searchTracks(q, offset)
+                : undefined
+            }
+            onSearchTidal={
+              tidalService && tidalUser
+                ? (q) => tidalService.searchTracks(q, tidalUser.countryCode)
                 : undefined
             }
             onAddTracks={handleAddTracks}
@@ -1145,7 +1448,7 @@ export function App() {
           <ConfirmModal
             open={deleteConfirmOpen}
             title="Delete local playlist?"
-            description={`“${activePlaylist.name}” will be removed from your local library. Linked Spotify or YouTube playlists will NOT be deleted remotely.`}
+            description={`“${activePlaylist.name}” will be removed from your local library. Linked Spotify, YouTube Music, or TIDAL playlists will NOT be deleted remotely.`}
             confirmLabel="Delete Local Playlist"
             destructive
             isBusy={isMutating}
@@ -1192,6 +1495,25 @@ export function App() {
               }}
             />
           )}
+
+          {tidalService && tidalUser && (
+            <TidalSyncModal
+              open={tidalSyncModal.open}
+              initialDirection={tidalSyncModal.direction}
+              playlist={activePlaylist}
+              tidalService={tidalService}
+              tidalUser={tidalUser}
+              tidalPlaylists={remoteTidalPlaylists}
+              onClose={() =>
+                setTidalSyncModal((prev) => ({ ...prev, open: false }))
+              }
+              onSyncCompleted={async (updated) => {
+                setActivePlaylist(updated);
+                await refreshLocalLibrary(updated.id);
+                pushToast('success', 'TIDAL sync completed');
+              }}
+            />
+          )}
         </>
       )}
 
@@ -1216,6 +1538,7 @@ export function App() {
         track={pinTrackTarget}
         spotifyConnected={Boolean(spotifyService)}
         youtubeConnected={Boolean(youtubeAuth?.connected)}
+        tidalConnected={Boolean(tidalService)}
         onClose={() => setPinTrackTarget(null)}
         onPinYouTube={handlePinYouTubeBinding}
         onSearchSpotify={
@@ -1224,6 +1547,13 @@ export function App() {
             : undefined
         }
         onPinSpotify={handlePinSpotifyBinding}
+        onPinTidalByUrlOrId={handlePinTidalByUrlOrId}
+        onSearchTidal={
+          tidalService && tidalUser
+            ? (q) => tidalService.searchTracks(q, tidalUser.countryCode)
+            : undefined
+        }
+        onPinTidalTrack={handlePinTidalMatch}
       />
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />

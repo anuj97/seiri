@@ -14,6 +14,9 @@ import type {
   SpotifyPlaylistLink,
   SpotifyTrackBinding,
   SyncCheckpoint,
+  SyncProvider,
+  TidalPlaylistLink,
+  TidalTrackBinding,
   UpdateLocalPlaylistInput,
   YouTubePlaylistLink,
   YouTubeTrackBinding,
@@ -80,6 +83,7 @@ export class LocalLibraryStore {
   private spotifyUriIndex = new Map<string, string>();
   private isrcIndex = new Map<string, string>();
   private youtubeVideoIndex = new Map<string, string>();
+  private tidalTrackIdIndex = new Map<string, string>();
   private titleArtistIndex = new Map<string, string>();
 
   constructor(dataDir: string) {
@@ -143,6 +147,7 @@ export class LocalLibraryStore {
     this.spotifyUriIndex.clear();
     this.isrcIndex.clear();
     this.youtubeVideoIndex.clear();
+    this.tidalTrackIdIndex.clear();
     this.titleArtistIndex.clear();
 
     for (const track of Object.values(this.state.tracks)) {
@@ -159,6 +164,9 @@ export class LocalLibraryStore {
     }
     if (track.youtube?.videoId) {
       this.youtubeVideoIndex.set(track.youtube.videoId, track.id);
+    }
+    if (track.tidal?.id) {
+      this.tidalTrackIdIndex.set(track.tidal.id, track.id);
     }
     const primaryArtist = track.artists[0] ?? '';
     if (track.title && primaryArtist) {
@@ -225,6 +233,11 @@ export class LocalLibraryStore {
     return id ? (this.state.tracks[id] ?? null) : null;
   }
 
+  findTrackByTidalId(tidalId: string): CanonicalTrack | null {
+    const id = this.tidalTrackIdIndex.get(tidalId);
+    return id ? (this.state.tracks[id] ?? null) : null;
+  }
+
   findTrackByTitleAndArtist(
     title: string,
     primaryArtist: string,
@@ -236,7 +249,7 @@ export class LocalLibraryStore {
 
   /**
    * Upserts a canonical track using deterministic identity precedence:
-   * 1) Spotify URI, 2) YouTube videoId, 3) ISRC, 4) normalized title+artist (when binding missing).
+   * 1) Spotify URI, 2) TIDAL track ID, 3) YouTube videoId, 4) ISRC, 5) normalized title+artist (when binding missing).
    */
   upsertTrack(input: CanonicalTrackInput): CanonicalTrack {
     const now = new Date().toISOString();
@@ -244,6 +257,9 @@ export class LocalLibraryStore {
 
     if (input.spotify?.uri) {
       existing = this.findTrackBySpotifyUri(input.spotify.uri);
+    }
+    if (!existing && input.tidal?.id) {
+      existing = this.findTrackByTidalId(input.tidal.id);
     }
     if (!existing && input.youtube?.videoId) {
       existing = this.findTrackByYouTubeVideoId(input.youtube.videoId);
@@ -271,8 +287,17 @@ export class LocalLibraryStore {
           Boolean(input.youtube?.videoId) &&
           Boolean(candidate.youtube?.videoId) &&
           input.youtube?.videoId !== candidate.youtube?.videoId;
+        const tidalConflict =
+          Boolean(input.tidal?.id) &&
+          Boolean(candidate.tidal?.id) &&
+          input.tidal?.id !== candidate.tidal?.id;
 
-        if (durationCompatible && !spotifyConflict && !youtubeConflict) {
+        if (
+          durationCompatible &&
+          !spotifyConflict &&
+          !youtubeConflict &&
+          !tidalConflict
+        ) {
           existing = candidate;
         }
       }
@@ -302,6 +327,12 @@ export class LocalLibraryStore {
               matchedAt: input.youtube.matchedAt ?? now,
             }
           : existing.youtube,
+        tidal: input.tidal
+          ? {
+              ...input.tidal,
+              matchedAt: input.tidal.matchedAt ?? now,
+            }
+          : existing.tidal,
         updatedAt: now,
       };
       this.state.tracks[updated.id] = updated;
@@ -326,6 +357,9 @@ export class LocalLibraryStore {
         : undefined,
       youtube: input.youtube
         ? { ...input.youtube, matchedAt: input.youtube.matchedAt ?? now }
+        : undefined,
+      tidal: input.tidal
+        ? { ...input.tidal, matchedAt: input.tidal.matchedAt ?? now }
         : undefined,
       createdAt: now,
       updatedAt: now,
@@ -396,11 +430,49 @@ export class LocalLibraryStore {
     return updated;
   }
 
+  bindTidalToTrack(
+    trackId: string,
+    binding: Omit<TidalTrackBinding, 'matchedAt'> & { matchedAt?: string },
+    metadataPatch?: {
+      isrc?: string | null;
+      album?: string;
+      artworkUrl?: string | null;
+      durationMs?: number;
+      artists?: string[];
+      title?: string;
+    },
+  ): CanonicalTrack | null {
+    const existing = this.state.tracks[trackId];
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    const updated: CanonicalTrack = {
+      ...existing,
+      title: metadataPatch?.title || existing.title,
+      artists:
+        metadataPatch?.artists && metadataPatch.artists.length > 0
+          ? metadataPatch.artists
+          : existing.artists,
+      album: metadataPatch?.album || existing.album,
+      artworkUrl: metadataPatch?.artworkUrl ?? existing.artworkUrl,
+      durationMs: metadataPatch?.durationMs || existing.durationMs,
+      isrc: metadataPatch?.isrc ?? existing.isrc,
+      tidal: {
+        ...binding,
+        matchedAt: binding.matchedAt ?? now,
+      },
+      updatedAt: now,
+    };
+    this.state.tracks[trackId] = updated;
+    this.rebuildIndexes();
+    this.persistTracks();
+    return updated;
+  }
+
   // ---- Local Canonical Playlists ----
 
   private computeSyncState(
     playlist: LocalPlaylist,
-    provider: 'spotify' | 'youtube',
+    provider: SyncProvider,
   ): ProviderSyncState {
     const checkpoint = this.getCheckpoint(playlist.id, provider);
     if (checkpoint) return 'paused-quota';
@@ -417,6 +489,7 @@ export class LocalLibraryStore {
   toSummary(playlist: LocalPlaylist): LocalPlaylistSummary {
     const spotifySyncState = this.computeSyncState(playlist, 'spotify');
     const youtubeSyncState = this.computeSyncState(playlist, 'youtube');
+    const tidalSyncState = this.computeSyncState(playlist, 'tidal');
     const firstTrackArt =
       playlist.items
         .map((entry) => this.state.tracks[entry.trackId]?.artworkUrl)
@@ -433,9 +506,11 @@ export class LocalLibraryStore {
       links: playlist.links,
       spotifySyncState,
       youtubeSyncState,
+      tidalSyncState,
       hasPausedCheckpoint:
         spotifySyncState === 'paused-quota' ||
-        youtubeSyncState === 'paused-quota',
+        youtubeSyncState === 'paused-quota' ||
+        tidalSyncState === 'paused-quota',
       createdAt: playlist.createdAt,
       updatedAt: playlist.updatedAt,
     };
@@ -463,6 +538,14 @@ export class LocalLibraryStore {
     return (
       Object.values(this.state.playlists).find(
         (pl) => pl.links.youtube?.playlistId === youtubePlaylistId,
+      ) ?? null
+    );
+  }
+
+  findPlaylistByTidalId(tidalPlaylistId: string): LocalPlaylist | null {
+    return (
+      Object.values(this.state.playlists).find(
+        (pl) => pl.links.tidal?.playlistId === tidalPlaylistId,
       ) ?? null
     );
   }
@@ -551,6 +634,7 @@ export class LocalLibraryStore {
     delete this.state.playlists[playlistId];
     this.clearCheckpoint(playlistId, 'spotify');
     this.clearCheckpoint(playlistId, 'youtube');
+    this.clearCheckpoint(playlistId, 'tidal');
     this.persistPlaylists();
     return true;
   }
@@ -808,18 +892,40 @@ export class LocalLibraryStore {
     return updated;
   }
 
+  setTidalLink(
+    playlistId: string,
+    link: TidalPlaylistLink | undefined,
+  ): LocalPlaylist | null {
+    const existing = this.state.playlists[playlistId];
+    if (!existing) return null;
+    const nextLinks = { ...existing.links };
+    if (link) {
+      nextLinks.tidal = link;
+    } else {
+      delete nextLinks.tidal;
+    }
+    const updated: LocalPlaylist = {
+      ...existing,
+      links: nextLinks,
+      updatedAt: new Date().toISOString(),
+    };
+    this.state.playlists[playlistId] = updated;
+    this.persistPlaylists();
+    return updated;
+  }
+
   // ---- Checkpoints (for quota-resumable sync jobs) ----
 
   private checkpointKey(
     localPlaylistId: string,
-    provider: 'spotify' | 'youtube',
+    provider: SyncProvider,
   ): string {
     return `${localPlaylistId}::${provider}`;
   }
 
   getCheckpoint(
     localPlaylistId: string,
-    provider: 'spotify' | 'youtube',
+    provider: SyncProvider,
   ): SyncCheckpoint | null {
     return (
       this.state.checkpoints[this.checkpointKey(localPlaylistId, provider)] ??
@@ -836,7 +942,7 @@ export class LocalLibraryStore {
 
   clearCheckpoint(
     localPlaylistId: string,
-    provider: 'spotify' | 'youtube',
+    provider: SyncProvider,
   ): void {
     const key = this.checkpointKey(localPlaylistId, provider);
     if (this.state.checkpoints[key]) {

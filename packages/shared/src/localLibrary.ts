@@ -22,6 +22,23 @@ export interface YouTubeTrackBinding {
   matchedAt: string;
 }
 
+export type TidalAccessType = 'PUBLIC' | 'UNLISTED' | 'PRIVATE';
+export type TidalWritableAccessType = 'PUBLIC' | 'UNLISTED';
+
+export interface TidalTrackBinding {
+  id: string;
+  title: string;
+  artists: string[];
+  album: string;
+  durationMs: number;
+  isrc: string | null;
+  artworkUrl: string | null;
+  externalUrl: string;
+  matchedBy: TrackBindingSource;
+  confidence: number;
+  matchedAt: string;
+}
+
 export interface CanonicalTrack {
   id: string;
   title: string;
@@ -34,6 +51,7 @@ export interface CanonicalTrack {
   releaseDate: string | null;
   spotify?: SpotifyTrackBinding;
   youtube?: YouTubeTrackBinding;
+  tidal?: TidalTrackBinding;
   createdAt: string;
   updatedAt: string;
 }
@@ -49,6 +67,7 @@ export interface CanonicalTrackInput {
   releaseDate?: string | null;
   spotify?: Omit<SpotifyTrackBinding, 'matchedAt'> & { matchedAt?: string };
   youtube?: Omit<YouTubeTrackBinding, 'matchedAt'> & { matchedAt?: string };
+  tidal?: Omit<TidalTrackBinding, 'matchedAt'> & { matchedAt?: string };
 }
 
 export interface LocalPlaylistEntry {
@@ -82,9 +101,21 @@ export interface YouTubePlaylistLink {
   lastSyncedAt: string;
 }
 
+export interface TidalPlaylistLink {
+  playlistId: string;
+  name: string;
+  externalUrl: string;
+  accessType: TidalAccessType;
+  lastSyncedRevision: number;
+  lastSyncedModifiedAt: string;
+  lastSyncedTrackIds: string[];
+  lastSyncedAt: string;
+}
+
 export interface LocalPlaylistLinks {
   spotify?: SpotifyPlaylistLink;
   youtube?: YouTubePlaylistLink;
+  tidal?: TidalPlaylistLink;
 }
 
 export interface LocalPlaylist {
@@ -127,6 +158,7 @@ export interface LocalPlaylistSummary {
   links: LocalPlaylistLinks;
   spotifySyncState: ProviderSyncState;
   youtubeSyncState: ProviderSyncState;
+  tidalSyncState: ProviderSyncState;
   hasPausedCheckpoint: boolean;
   createdAt: string;
   updatedAt: string;

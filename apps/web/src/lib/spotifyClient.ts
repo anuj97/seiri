@@ -75,6 +75,7 @@ export function createSpotifySdk(clientId: string): SpotifyApi {
 export function consumeOAuthErrorFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
   const url = new URL(window.location.href);
+  if (url.pathname.startsWith('/callback/tidal')) return null;
   const error = url.searchParams.get('error');
   if (!error) return null;
 
@@ -87,6 +88,7 @@ export function consumeOAuthErrorFromUrl(): string | null {
 
 export function getOAuthCodeFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
+  if (window.location.pathname.startsWith('/callback/tidal')) return null;
   return new URLSearchParams(window.location.search).get('code');
 }
 

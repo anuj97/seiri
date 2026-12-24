@@ -1,9 +1,10 @@
 import type {
   CanonicalTrack,
+  TidalAccessType,
   YouTubePrivacyStatus,
 } from './localLibrary.js';
 
-export type SyncProvider = 'spotify' | 'youtube';
+export type SyncProvider = 'spotify' | 'youtube' | 'tidal';
 export type SyncDirection = 'push' | 'pull';
 export type MatchConfidenceTier = 'exact' | 'high' | 'medium' | 'low' | 'unmatched';
 
@@ -198,6 +199,69 @@ export interface SpotifySyncPlan {
   diff: ThreeWayDiffSummary;
   unmappedLocalTracks: CanonicalTrack[];
   resolvedLocalUris: Record<string, string>;
+}
+
+export interface TidalUserProfile {
+  id: string;
+  username: string;
+  countryCode: string;
+  email?: string;
+}
+
+export interface TidalPlaylistSummary {
+  id: string;
+  name: string;
+  description: string;
+  accessType: TidalAccessType;
+  itemCount: number;
+  coverImageUrl: string | null;
+  lastModifiedAt: string;
+  externalUrl: string;
+}
+
+export interface RemoteTidalTrackSnapshot {
+  id: string;
+  metaItemId?: string;
+  title: string;
+  version?: string | null;
+  artists: string[];
+  album: string;
+  durationMs: number;
+  artworkUrl: string | null;
+  explicit: boolean;
+  isrc: string | null;
+  releaseDate: string | null;
+  addedAt: string;
+  externalUrl: string;
+}
+
+export interface TidalMatchCandidate {
+  id: string;
+  title: string;
+  artists: string[];
+  album: string;
+  durationMs: number;
+  artworkUrl: string | null;
+  externalUrl: string;
+  isrc: string | null;
+  explicit: boolean;
+  popularity: number;
+  score: number;
+  confidence: MatchConfidenceTier;
+  reasons: string[];
+}
+
+export interface TidalSyncPlan {
+  localPlaylistId: string;
+  localPlaylistName: string;
+  localRevision: number;
+  direction: SyncDirection;
+  tidalPlaylistId: string | null;
+  tidalPlaylistName: string | null;
+  createNewPlaylist: boolean;
+  diff: ThreeWayDiffSummary;
+  unmappedLocalTracks: CanonicalTrack[];
+  resolvedLocalTidalIds: Record<string, string>;
 }
 
 export interface SyncJobEvent {

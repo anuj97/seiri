@@ -5,7 +5,9 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import type {
   HydratedLocalPlaylist,
+  LocalPlaylistSummary,
   SyncJobEvent,
+  TidalSyncPlan,
   YouTubePlaylistItem,
   YouTubePlaylistSummary,
   YouTubePrivacyStatus,
@@ -476,5 +478,239 @@ describe('Local-First Sync API Integration', () => {
     };
     expect(loaded.playlist.links.youtube?.playlistId).toBe('PL_YT_1');
     expect(loaded.playlist.links.youtube?.lastSyncedTrackIds).toHaveLength(1);
+  });
+
+  it('imports, ISRC cross-links, plans 3-way diff, pushes, pulls, and unlinks TIDAL playlists cleanly', async () => {
+    const { baseUrl } = await startTestServer();
+
+    // 1. Import a Spotify playlist containing a track with an ISRC into Local
+    const spImport = await fetch(`${baseUrl}/api/library/import/spotify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        spotifyPlaylistId: 'sp_pl_tidal_test',
+        uri: 'spotify:playlist:sp_pl_tidal_test',
+        name: 'Tri-Provider Mix',
+        description: 'Canonical local mix',
+        isPublic: false,
+        canEdit: true,
+        snapshotId: 'snap-1',
+        coverImageUrl: null,
+        externalUrl: 'https://open.spotify.com/playlist/sp_pl_tidal_test',
+        tracks: [
+          {
+            uri: 'spotify:track:4PTG3Z6ehGkBFwjybzWkR8',
+            id: '4PTG3Z6ehGkBFwjybzWkR8',
+            title: 'Midnight City',
+            artists: ['M83'],
+            album: "Hurry Up, We're Dreaming",
+            durationMs: 243_960,
+            artworkUrl: null,
+            explicit: false,
+            isrc: 'FR9W11102203',
+            releaseDate: '2011-10-18',
+            addedAt: '2026-04-01T00:00:00Z',
+            externalUrl: 'https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8',
+          },
+        ],
+      }),
+    });
+    expect(spImport.status).toBe(201);
+    const { playlist: localPl } = (await spImport.json()) as {
+      playlist: HydratedLocalPlaylist;
+    };
+
+    // 2. Link an existing TIDAL playlist with the same ISRC -> zero-search ISRC cross-link!
+    const linkRes = await fetch(`${baseUrl}/api/library/import/tidal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tidalPlaylistId: 'td-pl-uuid-1',
+        name: 'Tri-Provider Mix (TIDAL)',
+        description: '',
+        accessType: 'UNLISTED',
+        lastModifiedAt: '2026-06-01T00:00:00Z',
+        coverImageUrl: null,
+        externalUrl: 'https://listen.tidal.com/playlist/td-pl-uuid-1',
+        linkToLocalPlaylistId: localPl.id,
+        tracks: [
+          {
+            id: '777001',
+            metaItemId: 'item-uuid-a',
+            title: 'Midnight City',
+            artists: ['M83'],
+            album: "Hurry Up, We're Dreaming",
+            durationMs: 244_000,
+            artworkUrl: 'https://resources.tidal.com/images/art/640x640.jpg',
+            explicit: false,
+            isrc: 'FR9W11102203',
+            releaseDate: '2011-10-18',
+            addedAt: '2026-06-01T00:00:00Z',
+            externalUrl: 'https://listen.tidal.com/track/777001',
+          },
+        ],
+      }),
+    });
+    expect(linkRes.status).toBe(201);
+    const linked = (await linkRes.json()) as {
+      playlist: HydratedLocalPlaylist;
+      crossLinkedCount: number;
+    };
+    expect(linked.crossLinkedCount).toBe(1);
+    expect(linked.playlist.links.tidal?.playlistId).toBe('td-pl-uuid-1');
+    expect(linked.playlist.hydratedItems[0].track.tidal?.id).toBe('777001');
+
+    // 3. Add a second Local track and pin a TIDAL track ID onto it
+    const addRes = await fetch(
+      `${baseUrl}/api/library/playlists/${localPl.id}/items`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tracks: [{ title: 'Veridis Quo', artists: ['Daft Punk'] }],
+        }),
+      },
+    );
+    const afterAdd = (await addRes.json()) as {
+      playlist: HydratedLocalPlaylist;
+    };
+    const secondTrackId = afterAdd.playlist.hydratedItems[1].track.id;
+
+    const pinRes = await fetch(`${baseUrl}/api/library/tracks/pin-tidal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trackId: secondTrackId,
+        id: '777002',
+        isrc: 'GBDUW0000059',
+        title: 'Veridis Quo',
+        artists: ['Daft Punk'],
+      }),
+    });
+    expect(pinRes.status).toBe(200);
+
+    // 4. Plan TIDAL push -> should detect 1 in-sync, 1 toPushAdd, and 1 toPushRemove (with metaItemId)
+    const planRes = await fetch(`${baseUrl}/api/sync/tidal/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        localPlaylistId: localPl.id,
+        direction: 'push',
+        tidalPlaylistId: 'td-pl-uuid-1',
+        tidalPlaylistName: 'Tri-Provider Mix (TIDAL)',
+        remoteTracks: [
+          {
+            id: '777001',
+            metaItemId: 'item-uuid-a',
+            title: 'Midnight City',
+            artists: ['M83'],
+            album: "Hurry Up, We're Dreaming",
+            durationMs: 244_000,
+            artworkUrl: null,
+            explicit: false,
+            isrc: 'FR9W11102203',
+            releaseDate: '2011-10-18',
+            addedAt: '2026-06-01T00:00:00Z',
+            externalUrl: 'https://listen.tidal.com/track/777001',
+          },
+          {
+            id: '999888',
+            metaItemId: 'item-uuid-extra',
+            title: 'Remote Extra Track',
+            artists: ['Other'],
+            album: 'Other',
+            durationMs: 200_000,
+            artworkUrl: null,
+            explicit: false,
+            isrc: null,
+            releaseDate: null,
+            addedAt: '2026-06-02T00:00:00Z',
+            externalUrl: 'https://listen.tidal.com/track/999888',
+          },
+        ],
+      }),
+    });
+    expect(planRes.status).toBe(200);
+    const plan = (await planRes.json()) as TidalSyncPlan;
+    expect(plan.diff.inSyncCount).toBe(1);
+    expect(plan.diff.toPushAdd).toHaveLength(1);
+    expect(plan.diff.toPushAdd[0].trackId).toBe(secondTrackId);
+    expect(plan.diff.toPushRemove).toHaveLength(1);
+    expect(plan.diff.toPushRemove[0].remoteItemId).toBe('item-uuid-extra');
+    expect(plan.resolvedLocalTidalIds[secondTrackId]).toBe('777002');
+
+    // 5. Commit TIDAL push -> tidalSyncState becomes 'in-sync'
+    const commitPushRes = await fetch(`${baseUrl}/api/sync/tidal/commit-push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        localPlaylistId: localPl.id,
+        tidalPlaylistId: 'td-pl-uuid-1',
+        tidalName: 'Tri-Provider Mix',
+        externalUrl: 'https://listen.tidal.com/playlist/td-pl-uuid-1',
+        accessType: 'UNLISTED',
+        lastModifiedAt: '2026-06-03T00:00:00Z',
+        pushedTrackIds: ['777001', '777002'],
+      }),
+    });
+    expect(commitPushRes.status).toBe(200);
+    const pushed = (await commitPushRes.json()) as {
+      playlist: HydratedLocalPlaylist;
+      summary: LocalPlaylistSummary;
+    };
+    expect(pushed.summary.tidalSyncState).toBe('in-sync');
+
+    // 6. Commit TIDAL pull (adds a 3rd remote track into Local)
+    const commitPullRes = await fetch(`${baseUrl}/api/sync/tidal/commit-pull`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        localPlaylistId: localPl.id,
+        tidalPlaylistId: 'td-pl-uuid-1',
+        tidalName: 'Tri-Provider Mix',
+        externalUrl: 'https://listen.tidal.com/playlist/td-pl-uuid-1',
+        accessType: 'UNLISTED',
+        lastModifiedAt: '2026-06-04T00:00:00Z',
+        addTracks: [
+          {
+            id: '777003',
+            metaItemId: 'item-uuid-c',
+            title: 'Digital Love',
+            artists: ['Daft Punk'],
+            album: 'Discovery',
+            durationMs: 298_000,
+            artworkUrl: null,
+            explicit: false,
+            isrc: 'GBDUW0000053',
+            releaseDate: '2001-03-12',
+            addedAt: '2026-06-04T00:00:00Z',
+            externalUrl: 'https://listen.tidal.com/track/777003',
+          },
+        ],
+        removeEntryIds: [],
+        allRemoteTrackIds: ['777001', '777002', '777003'],
+      }),
+    });
+    expect(commitPullRes.status).toBe(200);
+    const pulled = (await commitPullRes.json()) as {
+      playlist: HydratedLocalPlaylist;
+    };
+    expect(pulled.playlist.hydratedItems).toHaveLength(3);
+    expect(pulled.playlist.hydratedItems[2].track.isrc).toBe('GBDUW0000053');
+    expect(pulled.playlist.hydratedItems[2].track.tidal?.id).toBe('777003');
+
+    // 7. Unlink TIDAL cleanly (keeps Local playlist and tracks intact)
+    const unlinkRes = await fetch(
+      `${baseUrl}/api/library/playlists/${localPl.id}/links/tidal`,
+      { method: 'DELETE' },
+    );
+    expect(unlinkRes.status).toBe(200);
+    const unlinked = (await unlinkRes.json()) as {
+      playlist: HydratedLocalPlaylist;
+      summary: LocalPlaylistSummary;
+    };
+    expect(unlinked.playlist.links.tidal).toBeUndefined();
+    expect(unlinked.summary.tidalSyncState).toBe('unlinked');
+    expect(unlinked.playlist.hydratedItems).toHaveLength(3);
   });
 });

@@ -196,6 +196,12 @@ importers:
       '@spotify/web-api-ts-sdk':
         specifier: ^1.2.0
         version: 1.2.0
+      '@tidal-music/api':
+        specifier: ^0.75.0
+        version: 0.75.0
+      '@tidal-music/auth':
+        specifier: ^1.7.0
+        version: 1.7.0
       lucide-react:
         specifier: ^1.89.0
         version: 1.89.0(@types/react@19.3.3)(react@19.3.1)
@@ -569,6 +575,18 @@ packages:
         optional: true
       '@types/react-dom':
         optional: true
+
+  '@tidal-music/api@0.75.0':
+    resolution: {integrity: sha512-ldf3JxP+8eaCvLtpxvMm3SxqBuxX8LaYME11skieKmsdWStxDNGjJ0/S9a+rZh6kD6h8RXm8fpumw4FI/jLSCw==}
+
+  '@tidal-music/auth@1.7.0':
+    resolution: {integrity: sha512-Nb5bgm+LE2sMq57NpyeBKO89Z1Hvk8EkxQ10HZoKEMDSCy4ZHjaYcImN6OaG3kSG8I6J5s38yx/F7nu8HQPDUg==}
+
+  '@tidal-music/common@0.2.1':
+    resolution: {integrity: sha512-23o83gxyXsXYNIydOsupO4+6MkW1ZZfnLFyxphoSCYuS6jXWulbOhiKTz3w8mqZP5+vHeXj6ZQ92gtWmDXCTZg==}
+
+  '@tidal-music/true-time@0.3.1':
+    resolution: {integrity: sha512-Kmxbe5gmmnwvrkIYfOVWZc/+tUqsScRXhk6rIrwXd92tusnRfI3M2OLR2G6Su6PFWUus0T2nJb/6ev5eGX+2UQ==}
 
   '@types/aria-query@5.0.4':
     resolution: {integrity: sha512-rfT93uj5s0PRL7EzccGMs3brplhcrghnDoV26NqKhCAS1hVo+WdNsPvE/yb6ilfr5hi2MEk6d5EWJTKdxg8jVw==}
@@ -1100,6 +1118,12 @@ packages:
     resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
     engines: {node: '>=12.20.0'}
 
+  openapi-fetch@0.17.0:
+    resolution: {integrity: sha512-PsbZR1wAPcG91eEthKhN+Zn92FMHxv+/faECIwjXdxfTODGSGegYv0sc1Olz+HYPvKOuoXfp+0pA2XVt2cI0Ig==}
+
+  openapi-typescript-helpers@0.1.0:
+    resolution: {integrity: sha512-OKTGPthhivLw/fHz6c3OPtg72vi86qaMlqbJuVJ23qOvQ+53uw1n7HdmkJFibloF7QEjDrDkzJiOJuockM/ljw==}
+
   parse5@8.1.1:
     resolution: {integrity: sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==}
 
@@ -1580,6 +1604,19 @@ snapshots:
       '@types/react': 19.3.3
       '@types/react-dom': 19.3.0(@types/react@19.3.3)
 
+  '@tidal-music/api@0.75.0':
+    dependencies:
+      openapi-fetch: 0.17.0
+
+  '@tidal-music/auth@1.7.0':
+    dependencies:
+      '@tidal-music/common': 0.2.1
+      '@tidal-music/true-time': 0.3.1
+
+  '@tidal-music/common@0.2.1': {}
+
+  '@tidal-music/true-time@0.3.1': {}
+
   '@types/aria-query@5.0.4': {}
 
   '@types/chai@5.2.3':
@@ -2007,6 +2044,12 @@ snapshots:
   object-inspect@1.14.0: {}
 
   obug@3.0.0: {}
+
+  openapi-fetch@0.17.0:
+    dependencies:
+      openapi-typescript-helpers: 0.1.0
+
+  openapi-typescript-helpers@0.1.0: {}
 
   parse5@8.1.1:
     dependencies:

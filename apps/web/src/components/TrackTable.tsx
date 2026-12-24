@@ -239,8 +239,8 @@ export function TrackTable({
             This local playlist is empty
           </h3>
           <p className="text-xs text-zinc-400 leading-relaxed">
-            Add tracks from Spotify search, enter songs manually, or pull from a
-            linked Spotify or YouTube playlist above.
+            Add tracks from Spotify or TIDAL search, enter songs manually, or
+            pull from a linked Spotify, YouTube Music, or TIDAL playlist above.
           </p>
           <button
             type="button"
@@ -453,7 +453,7 @@ export function TrackTable({
                     <ArrowUpDown className="w-3 h-3 opacity-60" />
                   </button>
                 </th>
-                <th className="w-24 px-2 py-2.5">Links</th>
+                <th className="w-28 px-2 py-2.5">Links</th>
                 <th className="hidden xl:table-cell w-28 px-3 py-2.5">
                   <button
                     type="button"
@@ -569,7 +569,7 @@ export function TrackTable({
                       <button
                         type="button"
                         onClick={() => onInspectTrackBindings(track)}
-                        title="Inspect or pin Spotify & YouTube track bindings"
+                        title="Inspect or pin Spotify, YouTube & TIDAL track bindings"
                         className="inline-flex items-center gap-1 cursor-pointer group/link"
                       >
                         <span
@@ -589,6 +589,15 @@ export function TrackTable({
                           }`}
                         >
                           YT
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border transition-colors ${
+                            track.tidal
+                              ? 'bg-cyan-500/15 border-cyan-400/35 text-cyan-300'
+                              : 'bg-white/[0.03] border-white/[0.08] text-zinc-600 group-hover/link:text-zinc-300'
+                          }`}
+                        >
+                          TD
                         </span>
                       </button>
                     </td>

@@ -9,12 +9,14 @@ import {
   X,
 } from 'lucide-react';
 import { YouTubeIcon } from './YouTubeIcon';
+import { TidalIcon } from './TidalIcon';
 import type {
   LocalPlaylistSummary,
   ProviderSyncState,
+  SyncProvider,
 } from '../types/playlist';
 
-type LocalSidebarFilter = 'all' | 'spotify' | 'youtube' | 'unsynced';
+type LocalSidebarFilter = 'all' | 'spotify' | 'youtube' | 'tidal' | 'unsynced';
 
 interface PlaylistSidebarProps {
   playlists: LocalPlaylistSummary[];
@@ -26,18 +28,20 @@ interface PlaylistSidebarProps {
   onCreateNew: () => void;
   onImportSpotify: () => void;
   onImportYouTube: () => void;
+  onImportTidal: () => void;
 }
 
 const FILTER_TABS: Array<{ id: LocalSidebarFilter; label: string }> = [
   { id: 'all', label: 'All' },
-  { id: 'spotify', label: 'Spotify' },
-  { id: 'youtube', label: 'YouTube' },
+  { id: 'spotify', label: 'SP' },
+  { id: 'youtube', label: 'YT' },
+  { id: 'tidal', label: 'TD' },
   { id: 'unsynced', label: 'Pending' },
 ];
 
 function syncBadgeClasses(
   state: ProviderSyncState,
-  provider: 'spotify' | 'youtube',
+  provider: SyncProvider,
 ): string {
   if (state === 'paused-quota') {
     return 'bg-amber-500/20 text-amber-300 border-amber-400/40';
@@ -46,9 +50,13 @@ function syncBadgeClasses(
     return 'bg-amber-500/15 text-amber-200 border-amber-400/30';
   }
   if (state === 'in-sync') {
-    return provider === 'spotify'
-      ? 'bg-[#1ed760]/15 text-[#1ed760] border-[#1ed760]/30'
-      : 'bg-rose-500/15 text-rose-300 border-rose-400/30';
+    if (provider === 'spotify') {
+      return 'bg-[#1ed760]/15 text-[#1ed760] border-[#1ed760]/30';
+    }
+    if (provider === 'tidal') {
+      return 'bg-cyan-500/15 text-cyan-300 border-cyan-400/30';
+    }
+    return 'bg-rose-500/15 text-rose-300 border-rose-400/30';
   }
   return 'bg-white/[0.04] text-zinc-500 border-white/[0.06]';
 }
@@ -63,6 +71,7 @@ export function PlaylistSidebar({
   onCreateNew,
   onImportSpotify,
   onImportYouTube,
+  onImportTidal,
 }: PlaylistSidebarProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<LocalSidebarFilter>('all');
@@ -72,10 +81,12 @@ export function PlaylistSidebar({
       all: playlists.length,
       spotify: playlists.filter((p) => Boolean(p.links.spotify)).length,
       youtube: playlists.filter((p) => Boolean(p.links.youtube)).length,
+      tidal: playlists.filter((p) => Boolean(p.links.tidal)).length,
       unsynced: playlists.filter(
         (p) =>
           p.spotifySyncState === 'local-ahead' ||
           p.youtubeSyncState === 'local-ahead' ||
+          p.tidalSyncState === 'local-ahead' ||
           p.hasPausedCheckpoint,
       ).length,
     }),
@@ -87,10 +98,12 @@ export function PlaylistSidebar({
     return playlists.filter((pl) => {
       if (filter === 'spotify' && !pl.links.spotify) return false;
       if (filter === 'youtube' && !pl.links.youtube) return false;
+      if (filter === 'tidal' && !pl.links.tidal) return false;
       if (
         filter === 'unsynced' &&
         pl.spotifySyncState !== 'local-ahead' &&
         pl.youtubeSyncState !== 'local-ahead' &&
+        pl.tidalSyncState !== 'local-ahead' &&
         !pl.hasPausedCheckpoint
       ) {
         return false;
@@ -136,22 +149,33 @@ export function PlaylistSidebar({
         </div>
 
         {/* Import Quick Triggers */}
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
           <button
             type="button"
             onClick={onImportSpotify}
-            className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-[#1ed760]/10 hover:bg-[#1ed760]/20 border border-[#1ed760]/25 text-[11px] font-medium text-[#1ed760] transition-colors cursor-pointer"
+            title="Import or link playlists from Spotify"
+            className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-[#1ed760]/10 hover:bg-[#1ed760]/20 border border-[#1ed760]/25 text-[11px] font-medium text-[#1ed760] transition-colors cursor-pointer"
           >
-            <Download className="w-3 h-3" />
-            Import Spotify
+            <Download className="w-3 h-3 shrink-0" />
+            Spotify
           </button>
           <button
             type="button"
             onClick={onImportYouTube}
-            className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[11px] font-medium text-rose-300 transition-colors cursor-pointer"
+            title="Import or link playlists from YouTube Music"
+            className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[11px] font-medium text-rose-300 transition-colors cursor-pointer"
           >
-            <YouTubeIcon className="w-3.5 h-3.5" />
-            Import YouTube
+            <YouTubeIcon className="w-3.5 h-3.5 shrink-0" />
+            YouTube
+          </button>
+          <button
+            type="button"
+            onClick={onImportTidal}
+            title="Import or link playlists from TIDAL"
+            className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/25 text-[11px] font-medium text-cyan-300 transition-colors cursor-pointer"
+          >
+            <TidalIcon className="w-3.5 h-3.5 shrink-0" />
+            TIDAL
           </button>
         </div>
 
@@ -229,7 +253,7 @@ export function PlaylistSidebar({
             </p>
             <p className="text-[11px] text-zinc-500 mt-1">
               {playlists.length === 0
-                ? 'Create a local playlist or import from Spotify or YouTube.'
+                ? 'Create a local playlist or import from Spotify, YouTube, or TIDAL.'
                 : 'Try clearing your filter or search term.'}
             </p>
           </div>
@@ -311,6 +335,17 @@ export function PlaylistSidebar({
                           )}`}
                         >
                           YT
+                        </span>
+                      )}
+                      {playlist.links.tidal && (
+                        <span
+                          title={`TIDAL: ${playlist.tidalSyncState}`}
+                          className={`text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded border ${syncBadgeClasses(
+                            playlist.tidalSyncState,
+                            'tidal',
+                          )}`}
+                        >
+                          TD
                         </span>
                       )}
                     </div>

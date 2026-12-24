@@ -7,8 +7,10 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { YouTubeIcon } from './YouTubeIcon';
+import { TidalIcon } from './TidalIcon';
 import type {
   QuotaStatus,
+  TidalUserProfile,
   UserProfile,
   YouTubeAuthStatus,
 } from '../types/playlist';
@@ -16,6 +18,7 @@ import type {
 interface TopBarProps {
   spotifyUser: UserProfile | null;
   youtubeAuth: YouTubeAuthStatus | null;
+  tidalUser: TidalUserProfile | null;
   quotaStatus: QuotaStatus | null;
   isRefreshing: boolean;
   onRefresh: () => void;
@@ -23,12 +26,15 @@ interface TopBarProps {
   onDisconnectSpotify: () => void;
   onOpenConnectYouTube: () => void;
   onDisconnectYouTube: () => void;
+  onOpenConnectTidal: () => void;
+  onDisconnectTidal: () => void;
   onToggleMobileSidebar: () => void;
 }
 
 export function TopBar({
   spotifyUser,
   youtubeAuth,
+  tidalUser,
   quotaStatus,
   isRefreshing,
   onRefresh,
@@ -36,6 +42,8 @@ export function TopBar({
   onDisconnectSpotify,
   onOpenConnectYouTube,
   onDisconnectYouTube,
+  onOpenConnectTidal,
+  onDisconnectTidal,
   onToggleMobileSidebar,
 }: TopBarProps) {
   return (
@@ -148,6 +156,42 @@ export function TopBar({
           >
             <YouTubeIcon className="w-3.5 h-3.5" />
             Connect YouTube
+          </button>
+        )}
+
+        {/* TIDAL Connection Pill */}
+        {tidalUser ? (
+          <div
+            title={`TIDAL connected via official OpenAPI v2 (${tidalUser.countryCode})`}
+            className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-cyan-500/12 border border-cyan-400/30 text-xs"
+          >
+            <TidalIcon className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            <span className="text-cyan-200 font-medium hidden md:inline">
+              TIDAL
+            </span>
+            <span className="text-zinc-300 max-w-[100px] truncate hidden xl:inline">
+              · {tidalUser.username}
+            </span>
+            <span className="hidden lg:inline font-mono text-[10px] px-1.5 py-0.5 rounded-full bg-black/30 text-zinc-300">
+              {tidalUser.countryCode}
+            </span>
+            <button
+              type="button"
+              onClick={onDisconnectTidal}
+              title="Disconnect TIDAL"
+              className="p-1 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3 h-3" />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenConnectTidal}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/12 hover:bg-cyan-500/22 border border-cyan-400/30 text-xs font-semibold text-cyan-300 transition-colors cursor-pointer"
+          >
+            <TidalIcon className="w-3.5 h-3.5" />
+            Connect TIDAL
           </button>
         )}
 

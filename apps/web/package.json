@@ -15,6 +15,8 @@
   "dependencies": {
     "@seiri/shared": "workspace:*",
     "@spotify/web-api-ts-sdk": "^1.2.0",
+    "@tidal-music/api": "^0.75.0",
+    "@tidal-music/auth": "^1.7.0",
     "lucide-react": "^1.89.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

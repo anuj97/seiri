@@ -84,6 +84,7 @@ describe('Seiri Local-First App UI', () => {
           links: {},
           spotifySyncState: 'unlinked',
           youtubeSyncState: 'unlinked',
+          tidalSyncState: 'unlinked',
           hasPausedCheckpoint: false,
           createdAt: now,
           updatedAt: now,
@@ -153,6 +154,7 @@ describe('Seiri Local-First App UI', () => {
     expect(screen.getByText('Local Source of Truth')).toBeTruthy();
     expect(screen.getByText('Connect Spotify')).toBeTruthy();
     expect(screen.getByText('Connect YouTube')).toBeTruthy();
+    expect(screen.getByText('Connect TIDAL')).toBeTruthy();
 
     // 2. Open Connect YouTube modal and verify official OAuth callback URI
     fireEvent.click(screen.getByText('Connect YouTube'));
@@ -164,6 +166,16 @@ describe('Seiri Local-First App UI', () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByLabelText('Close YouTube connect modal'));
 
+    // 2b. Open Connect TIDAL modal and verify official PKCE callback URI
+    fireEvent.click(screen.getByText('Connect TIDAL'));
+    expect(
+      await screen.findByText('Connect TIDAL (Official SDK)'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/^https:\/\/127\.0\.0\.1:\d+\/callback\/tidal$/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('Close TIDAL connect modal'));
+
     // 3. Create a local playlist
     fireEvent.click(screen.getByText('New Local Playlist'));
     fireEvent.change(screen.getByLabelText('Playlist name'), {
@@ -174,7 +186,7 @@ describe('Seiri Local-First App UI', () => {
     );
 
     expect(await screen.findByText('Local rev #1')).toBeTruthy();
-    expect(screen.getAllByText('Push / Link')).toHaveLength(2);
+    expect(screen.getAllByText('Push / Link')).toHaveLength(3);
 
     // 4. Add a manual local track
     fireEvent.click(screen.getAllByText('Add Tracks')[0]);

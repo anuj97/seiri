@@ -2,12 +2,16 @@ import crypto from 'node:crypto';
 import type {
   CanonicalTrack,
   CanonicalTrackInput,
+  CrossLinkMatch,
   HydratedLocalPlaylist,
   LocalPlaylistEntry,
   RemoteSpotifyTrackSnapshot,
+  RemoteTidalTrackSnapshot,
   SpotifySyncPlan,
   SyncCheckpoint,
   SyncJobEvent,
+  TidalAccessType,
+  TidalSyncPlan,
   YouTubePlaylistItem,
   YouTubePlaylistSummary,
   YouTubePrivacyStatus,
@@ -1052,36 +1056,50 @@ export class SyncCoordinator {
     }
 
     // Cross-match remote Spotify tracks against local tracks (zero extra API calls!)
+    const crossLinkedMatches: CrossLinkMatch[] = [];
     const remoteItems: DiffRemoteItem[] = params.remoteTracks.map(
       (track, idx) => {
         let resolved: CanonicalTrack | null = this.store.findTrackBySpotifyUri(
           track.uri,
         );
+        let matchedConfidence = 0;
+
         if (!resolved && track.isrc) {
           resolved = this.store.findTrackByIsrc(track.isrc);
+          if (resolved) matchedConfidence = 1;
         }
         if (!resolved && track.artists[0]) {
           resolved = this.store.findTrackByTitleAndArtist(
             track.title,
             track.artists[0],
           );
-          if (resolved && !resolved.spotify) {
-            resolved = this.store.bindSpotifyToTrack(
-              resolved.id,
-              {
-                uri: track.uri,
-                id: track.id ?? track.uri.split(':')[2] ?? track.uri,
-                externalUrl: track.externalUrl,
-                matchedBy: 'cross-link',
-                confidence: 0.9,
-              },
-              {
-                isrc: track.isrc,
-                album: track.album,
-                artworkUrl: track.artworkUrl,
-                durationMs: track.durationMs,
-              },
-            );
+          if (resolved) matchedConfidence = 0.9;
+        }
+
+        if (resolved && !resolved.spotify && matchedConfidence > 0) {
+          resolved = this.store.bindSpotifyToTrack(
+            resolved.id,
+            {
+              uri: track.uri,
+              id: track.id ?? track.uri.split(':')[2] ?? track.uri,
+              externalUrl: track.externalUrl,
+              matchedBy: 'cross-link',
+              confidence: matchedConfidence,
+            },
+            {
+              isrc: track.isrc,
+              album: track.album,
+              artworkUrl: track.artworkUrl,
+              durationMs: track.durationMs,
+            },
+          );
+          if (resolved) {
+            crossLinkedMatches.push({
+              trackId: resolved.id,
+              remoteTrackId: track.uri,
+              remoteTitle: track.title,
+              score: matchedConfidence,
+            });
           }
         }
 
@@ -1110,6 +1128,7 @@ export class SyncCoordinator {
       })),
       remoteItems,
       lastSyncedTrackIds: baseline,
+      crossLinkedMatches,
     });
 
     const unmappedLocalTracks: CanonicalTrack[] = [];
@@ -1231,6 +1250,420 @@ export class SyncCoordinator {
       canEdit: params.canEdit,
       lastSyncedRevision: playlist.revision,
       lastSyncedSnapshotId: params.snapshotId,
+      lastSyncedTrackIds: syncedTrackIds,
+      lastSyncedAt: new Date().toISOString(),
+    });
+
+    return this.store.hydratePlaylist(params.localPlaylistId)!;
+  }
+
+  // ---- TIDAL Import, Sync Planning & Commit (Browser holds official @tidal-music PKCE SDK) ----
+
+  importTidalPlaylist(params: {
+    tidalPlaylistId: string;
+    name: string;
+    description: string;
+    accessType: TidalAccessType;
+    lastModifiedAt: string;
+    coverImageUrl: string | null;
+    externalUrl: string;
+    tracks: RemoteTidalTrackSnapshot[];
+    linkToLocalPlaylistId?: string;
+  }): {
+    playlist: HydratedLocalPlaylist;
+    crossLinkedCount: number;
+  } {
+    const now = new Date().toISOString();
+
+    // Case A: Link existing TIDAL playlist to an existing Local playlist
+    // (Preserves Local as source of truth and auto-binds matching tracks by ISRC / title+artist!)
+    if (params.linkToLocalPlaylistId) {
+      const hydrated = this.store.hydratePlaylist(params.linkToLocalPlaylistId);
+      if (!hydrated) {
+        throw new Error(
+          `Local playlist not found: ${params.linkToLocalPlaylistId}`,
+        );
+      }
+
+      const localTracks = hydrated.hydratedItems.map((entry) => entry.track);
+      const localByIsrc = new Map<string, CanonicalTrack>();
+      for (const track of localTracks) {
+        if (track.isrc) {
+          localByIsrc.set(track.isrc.toUpperCase(), track);
+        }
+      }
+
+      let crossLinkedCount = 0;
+      for (const remote of params.tracks) {
+        let matched: CanonicalTrack | null = this.store.findTrackByTidalId(
+          remote.id,
+        );
+        let confidence = 0;
+
+        if (!matched && remote.isrc) {
+          matched =
+            localByIsrc.get(remote.isrc.toUpperCase()) ??
+            this.store.findTrackByIsrc(remote.isrc);
+          if (matched) confidence = 1;
+        }
+        if (!matched && remote.artists[0]) {
+          const candidate = this.store.findTrackByTitleAndArtist(
+            remote.title,
+            remote.artists[0],
+          );
+          if (candidate) {
+            const durationOk =
+              !remote.durationMs ||
+              !candidate.durationMs ||
+              Math.abs(remote.durationMs - candidate.durationMs) <= 8_000;
+            if (durationOk) {
+              matched = candidate;
+              confidence = 0.9;
+            }
+          }
+        }
+
+        if (matched && !matched.tidal && confidence > 0) {
+          this.store.bindTidalToTrack(
+            matched.id,
+            {
+              id: remote.id,
+              title: remote.title,
+              artists: remote.artists,
+              album: remote.album,
+              durationMs: remote.durationMs,
+              isrc: remote.isrc,
+              artworkUrl: remote.artworkUrl,
+              externalUrl: remote.externalUrl,
+              matchedBy: 'cross-link',
+              confidence,
+            },
+            {
+              isrc: remote.isrc,
+              album: remote.album,
+              artworkUrl: remote.artworkUrl,
+              durationMs: remote.durationMs,
+            },
+          );
+          crossLinkedCount += 1;
+        }
+      }
+
+      const matchedRemoteTrackIds = params.tracks
+        .map((item) => this.store.findTrackByTidalId(item.id)?.id)
+        .filter((id): id is string => Boolean(id));
+
+      this.store.setTidalLink(params.linkToLocalPlaylistId, {
+        playlistId: params.tidalPlaylistId,
+        name: params.name,
+        externalUrl: params.externalUrl,
+        accessType: params.accessType,
+        lastSyncedRevision: 0, // Still needs explicit push/pull review
+        lastSyncedModifiedAt: params.lastModifiedAt,
+        lastSyncedTrackIds: matchedRemoteTrackIds,
+        lastSyncedAt: now,
+      });
+
+      const refreshed = this.store.hydratePlaylist(
+        params.linkToLocalPlaylistId,
+      );
+      if (!refreshed) throw new Error('Could not reload local playlist.');
+      return { playlist: refreshed, crossLinkedCount };
+    }
+
+    // Case B: Import TIDAL playlist as a new (or already linked) Local playlist
+    const upsertedEntries: LocalPlaylistEntry[] = params.tracks.map((track) => {
+      const canonical = this.store.upsertTrack({
+        title: track.title,
+        artists: track.artists,
+        album: track.album,
+        durationMs: track.durationMs,
+        artworkUrl: track.artworkUrl,
+        explicit: track.explicit,
+        isrc: track.isrc,
+        releaseDate: track.releaseDate,
+        tidal: {
+          id: track.id,
+          title: track.title,
+          artists: track.artists,
+          album: track.album,
+          durationMs: track.durationMs,
+          isrc: track.isrc,
+          artworkUrl: track.artworkUrl,
+          externalUrl: track.externalUrl,
+          matchedBy: 'native',
+          confidence: 1,
+        },
+      });
+      return {
+        entryId: `ent_${crypto.randomUUID()}`,
+        trackId: canonical.id,
+        addedAt: track.addedAt || now,
+      };
+    });
+
+    const existingByLink = this.store.findPlaylistByTidalId(
+      params.tidalPlaylistId,
+    );
+    let playlistId: string;
+
+    if (!existingByLink) {
+      const created = this.store.createPlaylist({
+        name: params.name,
+        description: params.description,
+        visibility: params.accessType === 'PUBLIC' ? 'public' : 'private',
+        coverImageUrl: params.coverImageUrl,
+      });
+      playlistId = created.id;
+      this.store.replacePlaylistEntries(playlistId, upsertedEntries, false);
+    } else {
+      playlistId = existingByLink.id;
+      this.store.replacePlaylistEntries(playlistId, upsertedEntries, true);
+    }
+
+    const updatedPlaylist = this.store.getPlaylist(playlistId);
+    const revision = updatedPlaylist?.revision ?? 1;
+
+    this.store.setTidalLink(playlistId, {
+      playlistId: params.tidalPlaylistId,
+      name: params.name,
+      externalUrl: params.externalUrl,
+      accessType: params.accessType,
+      lastSyncedRevision: revision,
+      lastSyncedModifiedAt: params.lastModifiedAt,
+      lastSyncedTrackIds: upsertedEntries.map((e) => e.trackId),
+      lastSyncedAt: now,
+    });
+
+    const hydrated = this.store.hydratePlaylist(playlistId);
+    if (!hydrated) {
+      throw new Error('Failed to load imported TIDAL playlist.');
+    }
+    return { playlist: hydrated, crossLinkedCount: 0 };
+  }
+
+  planTidalSync(params: {
+    localPlaylistId: string;
+    direction: 'push' | 'pull';
+    tidalPlaylistId: string | null;
+    tidalPlaylistName: string | null;
+    remoteTracks: RemoteTidalTrackSnapshot[];
+  }): TidalSyncPlan {
+    const hydrated = this.store.hydratePlaylist(params.localPlaylistId);
+    if (!hydrated) {
+      throw new Error(`Local playlist not found: ${params.localPlaylistId}`);
+    }
+
+    // Cross-match remote TIDAL tracks against local tracks (zero extra API calls!)
+    const crossLinkedMatches: CrossLinkMatch[] = [];
+    const remoteItems: DiffRemoteItem[] = params.remoteTracks.map(
+      (track, idx) => {
+        let resolved: CanonicalTrack | null = this.store.findTrackByTidalId(
+          track.id,
+        );
+        let matchedConfidence = 0;
+
+        if (!resolved && track.isrc) {
+          resolved = this.store.findTrackByIsrc(track.isrc);
+          if (resolved) matchedConfidence = 1;
+        }
+        if (!resolved && track.artists[0]) {
+          const candidate = this.store.findTrackByTitleAndArtist(
+            track.title,
+            track.artists[0],
+          );
+          if (candidate) {
+            const durationOk =
+              !track.durationMs ||
+              !candidate.durationMs ||
+              Math.abs(track.durationMs - candidate.durationMs) <= 8_000;
+            if (durationOk) {
+              resolved = candidate;
+              matchedConfidence = 0.9;
+            }
+          }
+        }
+
+        if (resolved && !resolved.tidal && matchedConfidence > 0) {
+          resolved = this.store.bindTidalToTrack(
+            resolved.id,
+            {
+              id: track.id,
+              title: track.title,
+              artists: track.artists,
+              album: track.album,
+              durationMs: track.durationMs,
+              isrc: track.isrc,
+              artworkUrl: track.artworkUrl,
+              externalUrl: track.externalUrl,
+              matchedBy: 'cross-link',
+              confidence: matchedConfidence,
+            },
+            {
+              isrc: track.isrc,
+              album: track.album,
+              artworkUrl: track.artworkUrl,
+              durationMs: track.durationMs,
+            },
+          );
+          if (resolved) {
+            crossLinkedMatches.push({
+              trackId: resolved.id,
+              remoteTrackId: track.id,
+              remoteTitle: track.title,
+              score: matchedConfidence,
+            });
+          }
+        }
+
+        return {
+          remoteItemId: track.metaItemId || `${idx}:${track.id}`,
+          remoteTrackId: track.id,
+          resolvedTrackId: resolved?.id ?? null,
+          title: track.title,
+          subtitle: track.artists.join(', '),
+          durationMs: track.durationMs,
+        };
+      },
+    );
+
+    const freshHydrated = this.store.hydratePlaylist(params.localPlaylistId)!;
+    const baseline =
+      freshHydrated.links.tidal?.playlistId === params.tidalPlaylistId
+        ? freshHydrated.links.tidal?.lastSyncedTrackIds ?? null
+        : null;
+
+    const diff = computeThreeWayDiff({
+      localEntries: freshHydrated.hydratedItems.map((entry) => ({
+        entryId: entry.entryId,
+        trackId: entry.trackId,
+        track: entry.track,
+      })),
+      remoteItems,
+      lastSyncedTrackIds: baseline,
+      crossLinkedMatches,
+    });
+
+    const unmappedLocalTracks: CanonicalTrack[] = [];
+    const resolvedLocalTidalIds: Record<string, string> = {};
+    const seenUnmapped = new Set<string>();
+
+    for (const entry of freshHydrated.hydratedItems) {
+      if (entry.track.tidal?.id) {
+        resolvedLocalTidalIds[entry.trackId] = entry.track.tidal.id;
+      } else if (!seenUnmapped.has(entry.trackId)) {
+        seenUnmapped.add(entry.trackId);
+        unmappedLocalTracks.push(entry.track);
+      }
+    }
+
+    return {
+      localPlaylistId: freshHydrated.id,
+      localPlaylistName: freshHydrated.name,
+      localRevision: freshHydrated.revision,
+      direction: params.direction,
+      tidalPlaylistId: params.tidalPlaylistId,
+      tidalPlaylistName: params.tidalPlaylistName,
+      createNewPlaylist: !params.tidalPlaylistId,
+      diff,
+      unmappedLocalTracks,
+      resolvedLocalTidalIds,
+    };
+  }
+
+  commitTidalPull(params: {
+    localPlaylistId: string;
+    tidalPlaylistId: string;
+    tidalName: string;
+    externalUrl: string;
+    accessType: TidalAccessType;
+    lastModifiedAt: string;
+    addTracks: RemoteTidalTrackSnapshot[];
+    removeEntryIds: string[];
+    allRemoteTrackIds: string[];
+  }): HydratedLocalPlaylist {
+    const playlist = this.store.getPlaylist(params.localPlaylistId);
+    if (!playlist) {
+      throw new Error(`Local playlist not found: ${params.localPlaylistId}`);
+    }
+
+    if (params.removeEntryIds.length > 0) {
+      this.store.removeEntriesFromPlaylist(
+        params.localPlaylistId,
+        params.removeEntryIds,
+      );
+    }
+
+    if (params.addTracks.length > 0) {
+      const inputs: CanonicalTrackInput[] = params.addTracks.map((track) => ({
+        title: track.title,
+        artists: track.artists,
+        album: track.album,
+        durationMs: track.durationMs,
+        artworkUrl: track.artworkUrl,
+        explicit: track.explicit,
+        isrc: track.isrc,
+        releaseDate: track.releaseDate,
+        tidal: {
+          id: track.id,
+          title: track.title,
+          artists: track.artists,
+          album: track.album,
+          durationMs: track.durationMs,
+          isrc: track.isrc,
+          artworkUrl: track.artworkUrl,
+          externalUrl: track.externalUrl,
+          matchedBy: 'native',
+          confidence: 1,
+        },
+      }));
+      this.store.addTracksToPlaylist(params.localPlaylistId, inputs);
+    }
+
+    const fresh = this.store.getPlaylist(params.localPlaylistId)!;
+    const syncedTrackIds = params.allRemoteTrackIds
+      .map((id) => this.store.findTrackByTidalId(id)?.id)
+      .filter((id): id is string => Boolean(id));
+
+    this.store.setTidalLink(params.localPlaylistId, {
+      playlistId: params.tidalPlaylistId,
+      name: params.tidalName,
+      externalUrl: params.externalUrl,
+      accessType: params.accessType,
+      lastSyncedRevision: fresh.revision,
+      lastSyncedModifiedAt: params.lastModifiedAt,
+      lastSyncedTrackIds: syncedTrackIds,
+      lastSyncedAt: new Date().toISOString(),
+    });
+
+    return this.store.hydratePlaylist(params.localPlaylistId)!;
+  }
+
+  commitTidalPush(params: {
+    localPlaylistId: string;
+    tidalPlaylistId: string;
+    tidalName: string;
+    externalUrl: string;
+    accessType: TidalAccessType;
+    lastModifiedAt: string;
+    pushedTrackIds: string[];
+  }): HydratedLocalPlaylist {
+    const playlist = this.store.getPlaylist(params.localPlaylistId);
+    if (!playlist) {
+      throw new Error(`Local playlist not found: ${params.localPlaylistId}`);
+    }
+
+    const syncedTrackIds = params.pushedTrackIds
+      .map((id) => this.store.findTrackByTidalId(id)?.id)
+      .filter((id): id is string => Boolean(id));
+
+    this.store.setTidalLink(params.localPlaylistId, {
+      playlistId: params.tidalPlaylistId,
+      name: params.tidalName,
+      externalUrl: params.externalUrl,
+      accessType: params.accessType,
+      lastSyncedRevision: playlist.revision,
+      lastSyncedModifiedAt: params.lastModifiedAt,
       lastSyncedTrackIds: syncedTrackIds,
       lastSyncedAt: new Date().toISOString(),
     });

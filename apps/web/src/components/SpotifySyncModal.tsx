@@ -152,9 +152,20 @@ export function SpotifySyncModal({
         ...matchedSpotifyByTrackId,
       };
       for (const track of plan.unmappedLocalTracks) {
-        const query = `${track.artists[0] ?? ''} ${track.title}`.trim();
-        const page = await spotifyService.searchTracks(query, 0);
-        const best = page.items[0];
+        let best: SearchTrackResult | undefined;
+        // Try exact ISRC query first (e.g. tracks imported from TIDAL!)
+        if (track.isrc) {
+          const isrcPage = await spotifyService.searchTracks(
+            `isrc:${track.isrc}`,
+            0,
+          );
+          best = isrcPage.items[0];
+        }
+        if (!best) {
+          const query = `${track.artists[0] ?? ''} ${track.title}`.trim();
+          const page = await spotifyService.searchTracks(query, 0);
+          best = page.items[0];
+        }
         if (best) {
           matched[track.id] = best;
           await seiriApi.pinSpotifyToTrack({
@@ -162,6 +173,7 @@ export function SpotifySyncModal({
             uri: best.uri,
             id: best.id,
             externalUrl: best.externalUrl,
+            isrc: track.isrc,
             album: best.albumName,
             artworkUrl: best.albumImage,
             durationMs: best.durationMs,
