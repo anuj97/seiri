@@ -4,6 +4,7 @@ import type {
   CanonicalTrackInput,
   CreateLocalPlaylistInput,
   HealthResponse,
+  PublicPlaylistView,
   RemoteSpotifyTrackSnapshot,
   RemoteTidalTrackSnapshot,
   SyncProvider,
@@ -27,7 +28,12 @@ import {
   type AuthenticatedUser,
   type UserStorePersistence,
 } from './store/firestoreRuntime.ts';
-import { resolveStaticDir, tryServeStatic } from './staticFiles.ts';
+import {
+  escapeHtmlAttr,
+  injectHtmlHeadTags,
+  resolveStaticDir,
+  tryServeStatic,
+} from './staticFiles.ts';
 import {
   loadYouTubeAuthConfig,
   YouTubeAuthError,
@@ -222,12 +228,69 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
     return ctx;
   }
 
-  async function flushContext(ctx: UserRuntimeContext): Promise<void> {
+  async function flushContext(
+    ctx: UserRuntimeContext,
+    ownerDisplayName?: string,
+  ): Promise<void> {
     if (!persistence || !ctx.uid) return;
     await Promise.all([
-      persistence.flushUserStore(ctx.uid, ctx.store),
+      persistence.flushUserStore(ctx.uid, ctx.store, ownerDisplayName),
       persistence.flushQuotaLedger(ctx.quota),
     ]);
+  }
+
+  async function resolvePublicPlaylist(
+    shareId: string,
+  ): Promise<PublicPlaylistView | null> {
+    const trimmed = shareId.trim();
+    if (!trimmed || trimmed.length > 64 || !/^[A-Za-z0-9_-]+$/.test(trimmed)) {
+      return null;
+    }
+    if (persistence) {
+      return persistence.getPublicPlaylist(trimmed);
+    }
+    const found = localContext!.store.findPlaylistByShareId(trimmed);
+    if (!found) return null;
+    return localContext!.store.buildPublicPlaylistView(
+      found.id,
+      'Seiri Curator',
+    );
+  }
+
+  function buildPublicOgTransform(
+    playlist: PublicPlaylistView,
+    pageUrl: string,
+  ): (html: string) => string {
+    const safeTitle = escapeHtmlAttr(`${playlist.name} — Seiri`);
+    const trackWord = playlist.trackCount === 1 ? 'track' : 'tracks';
+    const rawDescription = playlist.description.trim()
+      ? `${playlist.description.trim()} (${playlist.trackCount} ${trackWord} · curated by ${playlist.ownerDisplayName})`
+      : `${playlist.trackCount} ${trackWord} curated by ${playlist.ownerDisplayName} on Seiri.`;
+    const safeDesc = escapeHtmlAttr(rawDescription.slice(0, 280));
+    const safeUrl = escapeHtmlAttr(pageUrl);
+    const imageTag =
+      playlist.coverImageUrl && /^https?:\/\//i.test(playlist.coverImageUrl)
+        ? `\n    <meta property="og:image" content="${escapeHtmlAttr(playlist.coverImageUrl)}" />`
+        : '';
+    const extraHead = [
+      `    <meta name="description" content="${safeDesc}" />`,
+      `    <meta property="og:type" content="music.playlist" />`,
+      `    <meta property="og:site_name" content="Seiri" />`,
+      `    <meta property="og:title" content="${safeTitle}" />`,
+      `    <meta property="og:description" content="${safeDesc}" />`,
+      `    <meta property="og:url" content="${safeUrl}" />${imageTag}`,
+      `    <meta name="twitter:card" content="${imageTag ? 'summary_large_image' : 'summary'}" />`,
+      `    <meta name="twitter:title" content="${safeTitle}" />`,
+      `    <meta name="twitter:description" content="${safeDesc}" />`,
+    ].join('\n');
+
+    return (html: string) => {
+      const withTitle = html.replace(
+        /<title>[^<]*<\/title>/i,
+        `<title>${safeTitle}</title>`,
+      );
+      return injectHtmlHeadTags(withTitle, extraHead);
+    };
   }
 
   async function handleRequest(
@@ -259,8 +322,26 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
 
     // ---- Serve static frontend bundle for non-API routes (Cloud Run single-service mode) ----
     if (!pathname.startsWith('/api/')) {
-      if (staticDir && tryServeStatic(staticDir, req, res, pathname)) {
-        return;
+      if (staticDir) {
+        let htmlTransform: ((html: string) => string) | undefined;
+        const publicPageMatch = matchPath(pathname, /^\/p\/([^/]+)$/);
+        if (publicPageMatch && (method === 'GET' || method === 'HEAD')) {
+          try {
+            const shareId = decodeURIComponent(publicPageMatch[1]);
+            const publicPlaylist = await resolvePublicPlaylist(shareId);
+            if (publicPlaylist) {
+              const pageUrl = `${effectiveOrigin.replace(/\/$/, '')}/p/${encodeURIComponent(shareId)}`;
+              htmlTransform = buildPublicOgTransform(publicPlaylist, pageUrl);
+            }
+          } catch {
+            // Never block SPA rendering if OG lookup fails
+          }
+        }
+        if (
+          tryServeStatic(staticDir, req, res, pathname, { htmlTransform })
+        ) {
+          return;
+        }
       }
       sendError(res, 404, `Route not found: ${method} ${pathname}`);
       return;
@@ -287,6 +368,25 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         authRequired: Boolean(persistence),
         storageMode: persistence ? 'firestore' : 'local',
       });
+      return;
+    }
+
+    // ---- Public Shareable Playlist Read Route (no auth required) ----
+    const publicPlaylistGetMatch = matchPath(
+      pathname,
+      /^\/api\/public\/playlists\/([^/]+)$/,
+    );
+    if (method === 'GET' && publicPlaylistGetMatch) {
+      const shareId = decodeURIComponent(publicPlaylistGetMatch[1]);
+      const playlist = await resolvePublicPlaylist(shareId);
+      if (!playlist) {
+        throw new HttpError(404, 'Shared playlist not found or is private.');
+      }
+      res.setHeader(
+        'Cache-Control',
+        'public, max-age=30, stale-while-revalidate=60',
+      );
+      sendJson(res, 200, { playlist });
       return;
     }
 
@@ -385,6 +485,7 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         youtubeClient,
         matcher,
         syncCoordinator,
+        resolvePublicPlaylist,
         onOAuthStateCreated:
           persistence && ctx.uid
             ? async (state: string) => {
@@ -403,9 +504,14 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
                   (event) => {
                     if (event.status !== 'running') {
                       unsubscribe();
-                      void flushContext(ctx).catch((err) => {
-                        console.error('Failed to flush background job state:', err);
-                      });
+                      void flushContext(ctx, authUser?.displayName).catch(
+                        (err) => {
+                          console.error(
+                            'Failed to flush background job state:',
+                            err,
+                          );
+                        },
+                      );
                     }
                   },
                 );
@@ -413,7 +519,7 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
             : undefined,
       });
     } finally {
-      await flushContext(ctx);
+      await flushContext(ctx, authUser?.displayName);
     }
   }
 
@@ -428,6 +534,9 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
     youtubeClient: YouTubeApiGateway;
     matcher: OfficialYouTubeMatcher;
     syncCoordinator: SyncCoordinator;
+    resolvePublicPlaylist: (
+      shareId: string,
+    ) => Promise<PublicPlaylistView | null>;
     onOAuthStateCreated?: (state: string) => Promise<void>;
     onBackgroundJobStarted?: (jobId: string) => void;
   }): Promise<void> {
@@ -442,6 +551,7 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       youtubeClient,
       matcher,
       syncCoordinator,
+      resolvePublicPlaylist: lookupPublicPlaylist,
       onOAuthStateCreated,
       onBackgroundJobStarted,
     } = params;
@@ -676,6 +786,44 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         sendJson(res, 200, { deleted: true });
         return;
       }
+    }
+
+    // Rotate shareable link for a playlist (invalidates old shareId, issues new one)
+    const rotateShareMatch = matchPath(
+      pathname,
+      /^\/api\/library\/playlists\/([^/]+)\/share\/rotate$/,
+    );
+    if (method === 'POST' && rotateShareMatch) {
+      const playlistId = decodeURIComponent(rotateShareMatch[1]);
+      const updated = store.rotatePlaylistShareId(playlistId);
+      if (!updated) throw new HttpError(404, 'Local playlist not found.');
+      sendJson(res, 200, {
+        playlist: store.hydratePlaylist(playlistId),
+        summary: store.toSummary(updated),
+      });
+      return;
+    }
+
+    // Clone a public shared playlist into the signed-in user's own private library
+    const publicCloneMatch = matchPath(
+      pathname,
+      /^\/api\/public\/playlists\/([^/]+)\/clone$/,
+    );
+    if (method === 'POST' && publicCloneMatch) {
+      const shareId = decodeURIComponent(publicCloneMatch[1]);
+      const publicView = await lookupPublicPlaylist(shareId);
+      if (!publicView) {
+        throw new HttpError(404, 'Shared playlist not found or is private.');
+      }
+      const body = await readJsonBody<{ name?: string }>(req).catch(
+        () => ({}) as { name?: string },
+      );
+      const cloned = store.cloneFromPublicView(publicView, body.name);
+      sendJson(res, 201, {
+        playlist: cloned,
+        summary: store.toSummary(store.getPlaylist(cloned.id)!),
+      });
+      return;
     }
 
     // Local Playlist Items

@@ -116,7 +116,7 @@ export function PlaylistFormModal({
 
           <div>
             <p className="text-xs font-medium text-zinc-300 mb-1.5">
-              Default visibility when pushed to Spotify / YouTube
+              Visibility &amp; sharing
             </p>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -136,14 +136,19 @@ export function PlaylistFormModal({
                 onClick={() => setVisibility('public')}
                 className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
                   visibility === 'public'
-                    ? 'bg-white/10 border-white/25 text-white'
+                    ? 'bg-sky-500/15 border-sky-400/40 text-sky-100'
                     : 'bg-[#0b0d10] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Globe className="w-4 h-4 shrink-0" />
+                <Globe className="w-4 h-4 shrink-0 text-sky-400" />
                 Public
               </button>
             </div>
+            <p className="text-[11px] text-zinc-500 mt-1.5">
+              {visibility === 'public'
+                ? 'Generates a shareable Seiri link anyone can view without signing in (and defaults to public on provider sync).'
+                : 'Visible only to your Seiri account. You can switch to Public anytime to get a share link.'}
+            </p>
           </div>
 
           <div className="pt-2 flex items-center justify-end gap-2">

@@ -86,6 +86,16 @@
           "description": "Playlist visibility (private or public).",
           "maxLength": 16
         },
+        "shareId": {
+          "type": "string",
+          "description": "Optional URL-safe share identifier for public Seiri playlist links (/p/:shareId).",
+          "maxLength": 64
+        },
+        "sharedAt": {
+          "type": "string",
+          "description": "Optional ISO-8601 timestamp when the playlist was first published or its share link was rotated.",
+          "maxLength": 40
+        },
         "coverImageUrl": {
           "type": "string",
           "description": "Optional remote cover image URL.",
@@ -291,6 +301,88 @@
         "updatedAt"
       ]
     },
+    "PublicPlaylist": {
+      "title": "Public Playlist Projection",
+      "description": "Server-managed sanitized read-only projection of a public Seiri playlist indexed by shareId for /p/:shareId sharing.",
+      "type": "object",
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "description": "URL-safe public share identifier matching the document ID.",
+          "maxLength": 64
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Internal owner Firebase Auth UID (stripped before API response).",
+          "maxLength": 128
+        },
+        "playlistId": {
+          "type": "string",
+          "description": "Internal source playlist ID (stripped before API response).",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Public playlist title.",
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "description": "Public playlist description.",
+          "maxLength": 2000
+        },
+        "coverImageUrl": {
+          "type": "string",
+          "description": "Optional cover image URL.",
+          "maxLength": 2048
+        },
+        "ownerDisplayName": {
+          "type": "string",
+          "description": "Public curator display name (never email).",
+          "maxLength": 120
+        },
+        "trackCount": {
+          "type": "number",
+          "description": "Total number of tracks in the playlist."
+        },
+        "totalDurationMs": {
+          "type": "number",
+          "description": "Combined track duration in milliseconds."
+        },
+        "externalLinks": {
+          "type": "object",
+          "description": "Public outbound URLs for linked Spotify, YouTube, and TIDAL playlists."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Sanitized ordered list of public track summaries."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 last update timestamp.",
+          "maxLength": 40
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "ISO-8601 publication timestamp.",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "shareId",
+        "ownerId",
+        "playlistId",
+        "name",
+        "description",
+        "ownerDisplayName",
+        "trackCount",
+        "totalDurationMs",
+        "externalLinks",
+        "tracks",
+        "updatedAt",
+        "publishedAt"
+      ]
+    },
     "ServerOnlyRecord": {
       "title": "Server-Only Internal Record",
       "description": "Internal backend record (YouTube OAuth tokens, OAuth state nonces, global quota ledger) accessed exclusively via Firebase Admin SDK.",
@@ -325,6 +417,10 @@
     "/users/{userId}/checkpoints/{checkpointId}": {
       "schema": "SyncCheckpoint",
       "description": "User-owned resumable sync checkpoints."
+    },
+    "/public_playlists/{shareId}": {
+      "schema": "PublicPlaylist",
+      "description": "Server-managed sanitized projections of public shareable playlists served via GET /api/public/playlists/:shareId (direct client access denied)."
     },
     "/server_youtube_auth/{userId}": {
       "schema": "ServerOnlyRecord",

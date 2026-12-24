@@ -123,6 +123,8 @@ export interface LocalPlaylist {
   name: string;
   description: string;
   visibility: 'private' | 'public';
+  shareId?: string | null;
+  sharedAt?: string | null;
   coverImageUrl: string | null;
   revision: number;
   items: LocalPlaylistEntry[];
@@ -152,6 +154,8 @@ export interface LocalPlaylistSummary {
   name: string;
   description: string;
   visibility: 'private' | 'public';
+  shareId?: string | null;
+  sharedAt?: string | null;
   coverImageUrl: string | null;
   revision: number;
   trackCount: number;
@@ -176,4 +180,40 @@ export interface UpdateLocalPlaylistInput {
   description?: string;
   visibility?: 'private' | 'public';
   coverImageUrl?: string | null;
+}
+
+export interface PublicPlaylistExternalLinks {
+  spotifyUrl?: string;
+  youtubeUrl?: string;
+  tidalUrl?: string;
+}
+
+export interface PublicTrackSummary {
+  position: number;
+  title: string;
+  artists: string[];
+  album: string;
+  durationMs: number;
+  artworkUrl: string | null;
+  explicit: boolean;
+  isrc: string | null;
+  addedAt: string;
+  spotifyUrl?: string | null;
+  youtubeUrl?: string | null;
+  tidalUrl?: string | null;
+}
+
+export interface PublicPlaylistView {
+  shareId: string;
+  name: string;
+  description: string;
+  coverImageUrl: string | null;
+  ownerDisplayName: string;
+  trackCount: number;
+  totalDurationMs: number;
+  externalLinks: PublicPlaylistExternalLinks;
+  tracks: PublicTrackSummary[];
+  truncated?: boolean;
+  updatedAt: string;
+  publishedAt: string;
 }

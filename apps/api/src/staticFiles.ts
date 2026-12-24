@@ -37,11 +37,26 @@ export function resolveStaticDir(explicitDir?: string | null): string | null {
   return null;
 }
 
+export function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function injectHtmlHeadTags(html: string, extraHeadHtml: string): string {
+  const closeIdx = html.indexOf('</head>');
+  if (closeIdx === -1) return html;
+  return `${html.slice(0, closeIdx)}${extraHeadHtml}\n  </head>${html.slice(closeIdx + '</head>'.length)}`;
+}
+
 export function tryServeStatic(
   staticDir: string,
   req: IncomingMessage,
   res: ServerResponse,
   pathname: string,
+  options?: { htmlTransform?: (html: string) => string },
 ): boolean {
   const method = (req.method ?? 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') return false;
@@ -67,7 +82,7 @@ export function tryServeStatic(
   ) {
     fileToServe = candidate;
   } else if (!path.extname(relativePath)) {
-    // SPA client-side route fallback (e.g., /callback, /callback/tidal)
+    // SPA client-side route fallback (e.g., /callback, /callback/tidal, /p/:shareId)
     const indexPath = path.join(staticDir, 'index.html');
     if (fs.existsSync(indexPath)) {
       fileToServe = indexPath;
@@ -84,7 +99,14 @@ export function tryServeStatic(
     ? 'public, max-age=31536000, immutable'
     : 'no-cache';
 
-  const body = fs.readFileSync(fileToServe);
+  let body: Buffer;
+  if (ext === '.html' && options?.htmlTransform) {
+    const rawHtml = fs.readFileSync(fileToServe, 'utf8');
+    body = Buffer.from(options.htmlTransform(rawHtml), 'utf8');
+  } else {
+    body = fs.readFileSync(fileToServe);
+  }
+
   res.writeHead(200, {
     'Content-Type': contentType,
     'Content-Length': body.byteLength,

@@ -11,6 +11,8 @@ import type {
   LocalPlaylistEntry,
   LocalPlaylistSummary,
   ProviderSyncState,
+  PublicPlaylistView,
+  PublicTrackSummary,
   SpotifyPlaylistLink,
   SpotifyTrackBinding,
   SyncCheckpoint,
@@ -22,6 +24,8 @@ import type {
   YouTubeTrackBinding,
 } from '@seiri/shared';
 import { normalizeYouTubeMusicUrl } from '../matching/metadataNormalizer.ts';
+
+export const MAX_PUBLIC_PLAYLIST_TRACKS = 2000;
 
 export interface StoredYouTubeAuth {
   tokens: {
@@ -49,6 +53,13 @@ export interface StoreDirtyFlags {
   playlists: boolean;
   checkpoints: boolean;
   youtubeAuth: boolean;
+  dirtyTrackIds: string[];
+  deletedTrackIds: string[];
+  dirtyPlaylistIds: string[];
+  deletedPlaylistIds: string[];
+  dirtyCheckpointIds: string[];
+  deletedCheckpointIds: string[];
+  retiredShareIds: string[];
 }
 
 export interface LocalLibraryStoreMemoryOptions {
@@ -94,12 +105,14 @@ export class LocalLibraryStore {
   private readonly youtubeAuthPath: string;
 
   private state: StoreSnapshot;
-  private dirty: StoreDirtyFlags = {
-    tracks: false,
-    playlists: false,
-    checkpoints: false,
-    youtubeAuth: false,
-  };
+  private dirtyTrackIds = new Set<string>();
+  private deletedTrackIds = new Set<string>();
+  private dirtyPlaylistIds = new Set<string>();
+  private deletedPlaylistIds = new Set<string>();
+  private dirtyCheckpointIds = new Set<string>();
+  private deletedCheckpointIds = new Set<string>();
+  private retiredShareIds = new Set<string>();
+  private youtubeAuthDirty = false;
   private spotifyUriIndex = new Map<string, string>();
   private isrcIndex = new Map<string, string>();
   private youtubeVideoIndex = new Map<string, string>();
@@ -157,29 +170,53 @@ export class LocalLibraryStore {
   }
 
   consumeDirtyFlags(): StoreDirtyFlags {
-    const current = { ...this.dirty };
-    this.dirty = {
-      tracks: false,
-      playlists: false,
-      checkpoints: false,
-      youtubeAuth: false,
+    const dirtyTrackIds = Array.from(this.dirtyTrackIds);
+    const deletedTrackIds = Array.from(this.deletedTrackIds);
+    const dirtyPlaylistIds = Array.from(this.dirtyPlaylistIds);
+    const deletedPlaylistIds = Array.from(this.deletedPlaylistIds);
+    const dirtyCheckpointIds = Array.from(this.dirtyCheckpointIds);
+    const deletedCheckpointIds = Array.from(this.deletedCheckpointIds);
+    const retiredShareIds = Array.from(this.retiredShareIds);
+    const youtubeAuth = this.youtubeAuthDirty;
+
+    this.dirtyTrackIds.clear();
+    this.deletedTrackIds.clear();
+    this.dirtyPlaylistIds.clear();
+    this.deletedPlaylistIds.clear();
+    this.dirtyCheckpointIds.clear();
+    this.deletedCheckpointIds.clear();
+    this.retiredShareIds.clear();
+    this.youtubeAuthDirty = false;
+
+    return {
+      tracks: dirtyTrackIds.length > 0 || deletedTrackIds.length > 0,
+      playlists: dirtyPlaylistIds.length > 0 || deletedPlaylistIds.length > 0,
+      checkpoints:
+        dirtyCheckpointIds.length > 0 || deletedCheckpointIds.length > 0,
+      youtubeAuth,
+      dirtyTrackIds,
+      deletedTrackIds,
+      dirtyPlaylistIds,
+      deletedPlaylistIds,
+      dirtyCheckpointIds,
+      deletedCheckpointIds,
+      retiredShareIds,
     };
-    return current;
   }
 
   private normalizeStoredYouTubeUrls(): void {
-    let tracksChanged = false;
+    const changedTrackIds: string[] = [];
     for (const track of Object.values(this.state.tracks)) {
       if (track.youtube?.externalUrl) {
         const nextUrl = normalizeYouTubeMusicUrl(track.youtube.externalUrl);
         if (nextUrl !== track.youtube.externalUrl) {
           track.youtube = { ...track.youtube, externalUrl: nextUrl };
-          tracksChanged = true;
+          changedTrackIds.push(track.id);
         }
       }
     }
 
-    let playlistsChanged = false;
+    const changedPlaylistIds: string[] = [];
     for (const playlist of Object.values(this.state.playlists)) {
       if (playlist.links.youtube?.externalUrl) {
         const nextUrl = normalizeYouTubeMusicUrl(
@@ -190,13 +227,13 @@ export class LocalLibraryStore {
             ...playlist.links,
             youtube: { ...playlist.links.youtube, externalUrl: nextUrl },
           };
-          playlistsChanged = true;
+          changedPlaylistIds.push(playlist.id);
         }
       }
     }
 
-    if (tracksChanged) this.persistTracks();
-    if (playlistsChanged) this.persistPlaylists();
+    if (changedTrackIds.length > 0) this.persistTracks(changedTrackIds);
+    if (changedPlaylistIds.length > 0) this.persistPlaylists(changedPlaylistIds);
   }
 
   private rebuildIndexes(): void {
@@ -233,22 +270,53 @@ export class LocalLibraryStore {
     }
   }
 
-  private persistTracks(): void {
-    this.dirty.tracks = true;
+  private persistTracks(trackIds?: string | string[]): void {
+    if (typeof trackIds === 'string') {
+      this.dirtyTrackIds.add(trackIds);
+      this.deletedTrackIds.delete(trackIds);
+    } else if (Array.isArray(trackIds)) {
+      for (const id of trackIds) {
+        this.dirtyTrackIds.add(id);
+        this.deletedTrackIds.delete(id);
+      }
+    }
     if (!this.memoryOnly) {
       writeJsonAtomic(this.tracksPath, this.state.tracks);
     }
   }
 
-  private persistPlaylists(): void {
-    this.dirty.playlists = true;
+  private persistPlaylists(
+    playlistIds?: string | string[],
+    deletedId?: string,
+  ): void {
+    if (typeof playlistIds === 'string') {
+      this.dirtyPlaylistIds.add(playlistIds);
+      this.deletedPlaylistIds.delete(playlistIds);
+    } else if (Array.isArray(playlistIds)) {
+      for (const id of playlistIds) {
+        this.dirtyPlaylistIds.add(id);
+        this.deletedPlaylistIds.delete(id);
+      }
+    }
+    if (deletedId) {
+      this.dirtyPlaylistIds.delete(deletedId);
+      this.deletedPlaylistIds.add(deletedId);
+    }
     if (!this.memoryOnly) {
       writeJsonAtomic(this.playlistsPath, this.state.playlists);
     }
   }
 
-  private persistCheckpoints(): void {
-    this.dirty.checkpoints = true;
+  private persistCheckpoints(key?: string, deleted = false): void {
+    if (key) {
+      if (deleted) {
+        this.dirtyCheckpointIds.delete(key);
+        this.deletedCheckpointIds.add(key);
+      } else {
+        this.dirtyCheckpointIds.add(key);
+        this.deletedCheckpointIds.delete(key);
+      }
+    }
     if (!this.memoryOnly) {
       writeJsonAtomic(this.checkpointsPath, this.state.checkpoints);
     }
@@ -267,7 +335,7 @@ export class LocalLibraryStore {
   }
 
   saveYouTubeAuth(auth: StoredYouTubeAuth): void {
-    this.dirty.youtubeAuth = true;
+    this.youtubeAuthDirty = true;
     if (this.memoryOnly) {
       this.state.youtubeAuth = auth;
       return;
@@ -276,7 +344,7 @@ export class LocalLibraryStore {
   }
 
   clearYouTubeAuth(): void {
-    this.dirty.youtubeAuth = true;
+    this.youtubeAuthDirty = true;
     if (this.memoryOnly) {
       this.state.youtubeAuth = null;
       return;
@@ -415,7 +483,7 @@ export class LocalLibraryStore {
       };
       this.state.tracks[updated.id] = updated;
       this.indexTrack(updated);
-      this.persistTracks();
+      this.persistTracks(updated.id);
       return updated;
     }
 
@@ -445,7 +513,7 @@ export class LocalLibraryStore {
 
     this.state.tracks[created.id] = created;
     this.indexTrack(created);
-    this.persistTracks();
+    this.persistTracks(created.id);
     return created;
   }
 
@@ -466,7 +534,7 @@ export class LocalLibraryStore {
     };
     this.state.tracks[trackId] = updated;
     this.rebuildIndexes();
-    this.persistTracks();
+    this.persistTracks(trackId);
     return updated;
   }
 
@@ -504,7 +572,7 @@ export class LocalLibraryStore {
     };
     this.state.tracks[trackId] = updated;
     this.rebuildIndexes();
-    this.persistTracks();
+    this.persistTracks(trackId);
     return updated;
   }
 
@@ -542,7 +610,7 @@ export class LocalLibraryStore {
     };
     this.state.tracks[trackId] = updated;
     this.rebuildIndexes();
-    this.persistTracks();
+    this.persistTracks(trackId);
     return updated;
   }
 
@@ -564,6 +632,17 @@ export class LocalLibraryStore {
     return 'local-ahead';
   }
 
+  private generateShareId(): string {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const candidate = crypto.randomBytes(8).toString('base64url');
+      const collision = Object.values(this.state.playlists).some(
+        (pl) => pl.shareId === candidate,
+      );
+      if (!collision) return candidate;
+    }
+    return crypto.randomBytes(12).toString('base64url');
+  }
+
   toSummary(playlist: LocalPlaylist): LocalPlaylistSummary {
     const spotifySyncState = this.computeSyncState(playlist, 'spotify');
     const youtubeSyncState = this.computeSyncState(playlist, 'youtube');
@@ -578,6 +657,8 @@ export class LocalLibraryStore {
       name: playlist.name,
       description: playlist.description,
       visibility: playlist.visibility,
+      shareId: playlist.shareId ?? null,
+      sharedAt: playlist.sharedAt ?? null,
       coverImageUrl: playlist.coverImageUrl ?? firstTrackArt,
       revision: playlist.revision,
       trackCount: playlist.items.length,
@@ -602,6 +683,16 @@ export class LocalLibraryStore {
 
   getPlaylist(playlistId: string): LocalPlaylist | null {
     return this.state.playlists[playlistId] ?? null;
+  }
+
+  findPlaylistByShareId(shareId: string): LocalPlaylist | null {
+    const trimmed = shareId.trim();
+    if (!trimmed) return null;
+    return (
+      Object.values(this.state.playlists).find(
+        (pl) => pl.visibility === 'public' && pl.shareId === trimmed,
+      ) ?? null
+    );
   }
 
   findPlaylistBySpotifyId(spotifyPlaylistId: string): LocalPlaylist | null {
@@ -652,19 +743,83 @@ export class LocalLibraryStore {
 
     return {
       ...playlist,
+      shareId: playlist.shareId ?? null,
+      sharedAt: playlist.sharedAt ?? null,
       coverImageUrl: playlist.coverImageUrl ?? fallbackArt,
       hydratedItems,
       totalDurationMs,
     };
   }
 
+  buildPublicPlaylistView(
+    playlistId: string,
+    ownerDisplayName: string,
+  ): PublicPlaylistView | null {
+    const hydrated = this.hydratePlaylist(playlistId);
+    if (!hydrated || hydrated.visibility !== 'public' || !hydrated.shareId) {
+      return null;
+    }
+
+    const truncated = hydrated.hydratedItems.length > MAX_PUBLIC_PLAYLIST_TRACKS;
+    const limitedItems = truncated
+      ? hydrated.hydratedItems.slice(0, MAX_PUBLIC_PLAYLIST_TRACKS)
+      : hydrated.hydratedItems;
+
+    const tracks: PublicTrackSummary[] = limitedItems.map((entry, idx) => ({
+      position: idx,
+      title: entry.track.title,
+      artists: entry.track.artists,
+      album: entry.track.album,
+      durationMs: entry.track.durationMs,
+      artworkUrl: entry.track.artworkUrl,
+      explicit: entry.track.explicit,
+      isrc: entry.track.isrc,
+      addedAt: entry.addedAt,
+      spotifyUrl: entry.track.spotify?.externalUrl ?? null,
+      youtubeUrl: entry.track.youtube?.externalUrl ?? null,
+      tidalUrl: entry.track.tidal?.externalUrl ?? null,
+    }));
+
+    const externalLinks: PublicPlaylistView['externalLinks'] = {};
+    if (hydrated.links.spotify?.externalUrl) {
+      externalLinks.spotifyUrl = hydrated.links.spotify.externalUrl;
+    }
+    if (hydrated.links.youtube?.externalUrl) {
+      externalLinks.youtubeUrl = hydrated.links.youtube.externalUrl;
+    }
+    if (hydrated.links.tidal?.externalUrl) {
+      externalLinks.tidalUrl = hydrated.links.tidal.externalUrl;
+    }
+
+    return {
+      shareId: hydrated.shareId,
+      name: hydrated.name,
+      description: hydrated.description,
+      coverImageUrl: hydrated.coverImageUrl,
+      ownerDisplayName: (ownerDisplayName.trim() || 'Seiri Curator').slice(
+        0,
+        120,
+      ),
+      trackCount: hydrated.hydratedItems.length,
+      totalDurationMs: hydrated.totalDurationMs,
+      externalLinks,
+      tracks,
+      ...(truncated ? { truncated: true } : {}),
+      updatedAt: hydrated.updatedAt,
+      publishedAt: hydrated.sharedAt ?? hydrated.updatedAt,
+    };
+  }
+
   createPlaylist(input: CreateLocalPlaylistInput): LocalPlaylist {
     const now = new Date().toISOString();
+    const visibility = input.visibility ?? 'private';
     const created: LocalPlaylist = {
       id: `pl_${crypto.randomUUID()}`,
       name: input.name.trim() || 'Untitled Playlist',
       description: (input.description ?? '').trim(),
-      visibility: input.visibility ?? 'private',
+      visibility,
+      shareId: visibility === 'public' ? this.generateShareId() : null,
+      sharedAt: visibility === 'public' ? now : null,
       coverImageUrl: input.coverImageUrl ?? null,
       revision: 1,
       items: [],
@@ -673,7 +828,7 @@ export class LocalLibraryStore {
       updatedAt: now,
     };
     this.state.playlists[created.id] = created;
-    this.persistPlaylists();
+    this.persistPlaylists(created.id);
     return created;
   }
 
@@ -683,6 +838,25 @@ export class LocalLibraryStore {
   ): LocalPlaylist | null {
     const existing = this.state.playlists[playlistId];
     if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const nextVisibility = input.visibility ?? existing.visibility;
+    let nextShareId = existing.shareId ?? null;
+    let nextSharedAt = existing.sharedAt ?? null;
+
+    if (nextVisibility === 'public') {
+      if (!nextShareId) {
+        nextShareId = this.generateShareId();
+      }
+      if (!nextSharedAt) {
+        nextSharedAt = now;
+      }
+      this.retiredShareIds.delete(nextShareId);
+    } else if (existing.visibility === 'public' && existing.shareId) {
+      // Keep shareId stored on the private doc so re-publishing restores the
+      // same link unless explicitly rotated, while retiring the live public doc.
+      this.retiredShareIds.add(existing.shareId);
+    }
 
     const updated: LocalPlaylist = {
       ...existing,
@@ -694,26 +868,55 @@ export class LocalLibraryStore {
         input.description !== undefined
           ? input.description.trim()
           : existing.description,
-      visibility: input.visibility ?? existing.visibility,
+      visibility: nextVisibility,
+      shareId: nextShareId,
+      sharedAt: nextSharedAt,
       coverImageUrl:
         input.coverImageUrl !== undefined
           ? input.coverImageUrl
           : existing.coverImageUrl,
       revision: existing.revision + 1,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
     this.state.playlists[playlistId] = updated;
-    this.persistPlaylists();
+    this.persistPlaylists(playlistId);
+    return updated;
+  }
+
+  rotatePlaylistShareId(playlistId: string): LocalPlaylist | null {
+    const existing = this.state.playlists[playlistId];
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    if (existing.shareId) {
+      this.retiredShareIds.add(existing.shareId);
+    }
+    const nextShareId = this.generateShareId();
+    this.retiredShareIds.delete(nextShareId);
+
+    const updated: LocalPlaylist = {
+      ...existing,
+      visibility: 'public',
+      shareId: nextShareId,
+      sharedAt: now,
+      updatedAt: now,
+    };
+    this.state.playlists[playlistId] = updated;
+    this.persistPlaylists(playlistId);
     return updated;
   }
 
   deletePlaylist(playlistId: string): boolean {
-    if (!this.state.playlists[playlistId]) return false;
+    const existing = this.state.playlists[playlistId];
+    if (!existing) return false;
+    if (existing.shareId) {
+      this.retiredShareIds.add(existing.shareId);
+    }
     delete this.state.playlists[playlistId];
     this.clearCheckpoint(playlistId, 'spotify');
     this.clearCheckpoint(playlistId, 'youtube');
     this.clearCheckpoint(playlistId, 'tidal');
-    this.persistPlaylists();
+    this.persistPlaylists(undefined, playlistId);
     return true;
   }
 
@@ -753,7 +956,7 @@ export class LocalLibraryStore {
       revision: existing.revision + 1,
       updatedAt: now,
     };
-    this.persistPlaylists();
+    this.persistPlaylists(playlistId);
     return this.hydratePlaylist(playlistId);
   }
 
@@ -791,7 +994,7 @@ export class LocalLibraryStore {
       revision: existing.revision + 1,
       updatedAt: now,
     };
-    this.persistPlaylists();
+    this.persistPlaylists(playlistId);
     return this.hydratePlaylist(playlistId);
   }
 
@@ -816,7 +1019,7 @@ export class LocalLibraryStore {
       revision: existing.revision + 1,
       updatedAt: new Date().toISOString(),
     };
-    this.persistPlaylists();
+    this.persistPlaylists(playlistId);
     return this.hydratePlaylist(playlistId);
   }
 
@@ -848,7 +1051,7 @@ export class LocalLibraryStore {
       revision: existing.revision + 1,
       updatedAt: new Date().toISOString(),
     };
-    this.persistPlaylists();
+    this.persistPlaylists(playlistId);
     return this.hydratePlaylist(playlistId);
   }
 
@@ -879,7 +1082,7 @@ export class LocalLibraryStore {
       revision: existing.revision + 1,
       updatedAt: new Date().toISOString(),
     };
-    this.persistPlaylists();
+    this.persistPlaylists(playlistId);
     return this.hydratePlaylist(playlistId);
   }
 
@@ -897,7 +1100,7 @@ export class LocalLibraryStore {
       revision: bumpRevision ? existing.revision + 1 : existing.revision,
       updatedAt: new Date().toISOString(),
     };
-    this.persistPlaylists();
+    this.persistPlaylists(playlistId);
     return this.hydratePlaylist(playlistId);
   }
 
@@ -910,6 +1113,8 @@ export class LocalLibraryStore {
       name: (newName ?? `${source.name} (Copy)`).trim(),
       description: source.description,
       visibility: 'private',
+      shareId: null,
+      sharedAt: null,
       coverImageUrl: source.coverImageUrl,
       revision: 1,
       items: source.items.map((item) => ({
@@ -922,8 +1127,33 @@ export class LocalLibraryStore {
       updatedAt: now,
     };
     this.state.playlists[cloned.id] = cloned;
-    this.persistPlaylists();
+    this.persistPlaylists(cloned.id);
     return this.hydratePlaylist(cloned.id);
+  }
+
+  cloneFromPublicView(
+    publicView: PublicPlaylistView,
+    newName?: string,
+  ): HydratedLocalPlaylist {
+    const created = this.createPlaylist({
+      name: (newName ?? publicView.name).trim() || 'Shared Playlist',
+      description: publicView.description,
+      visibility: 'private',
+      coverImageUrl: publicView.coverImageUrl,
+    });
+    if (publicView.tracks.length === 0) {
+      return this.hydratePlaylist(created.id)!;
+    }
+    const trackInputs: CanonicalTrackInput[] = publicView.tracks.map((trk) => ({
+      title: trk.title,
+      artists: trk.artists,
+      album: trk.album,
+      durationMs: trk.durationMs,
+      artworkUrl: trk.artworkUrl,
+      explicit: trk.explicit,
+      isrc: trk.isrc,
+    }));
+    return this.addTracksToPlaylist(created.id, trackInputs)!;
   }
 
   setSpotifyLink(
@@ -944,7 +1174,7 @@ export class LocalLibraryStore {
       updatedAt: new Date().toISOString(),
     };
     this.state.playlists[playlistId] = updated;
-    this.persistPlaylists();
+    this.persistPlaylists(playlistId);
     return updated;
   }
 
@@ -966,7 +1196,7 @@ export class LocalLibraryStore {
       updatedAt: new Date().toISOString(),
     };
     this.state.playlists[playlistId] = updated;
-    this.persistPlaylists();
+    this.persistPlaylists(playlistId);
     return updated;
   }
 
@@ -988,7 +1218,7 @@ export class LocalLibraryStore {
       updatedAt: new Date().toISOString(),
     };
     this.state.playlists[playlistId] = updated;
-    this.persistPlaylists();
+    this.persistPlaylists(playlistId);
     return updated;
   }
 
@@ -1012,10 +1242,12 @@ export class LocalLibraryStore {
   }
 
   saveCheckpoint(checkpoint: SyncCheckpoint): void {
-    this.state.checkpoints[
-      this.checkpointKey(checkpoint.localPlaylistId, checkpoint.provider)
-    ] = checkpoint;
-    this.persistCheckpoints();
+    const key = this.checkpointKey(
+      checkpoint.localPlaylistId,
+      checkpoint.provider,
+    );
+    this.state.checkpoints[key] = checkpoint;
+    this.persistCheckpoints(key, false);
   }
 
   clearCheckpoint(
@@ -1025,7 +1257,7 @@ export class LocalLibraryStore {
     const key = this.checkpointKey(localPlaylistId, provider);
     if (this.state.checkpoints[key]) {
       delete this.state.checkpoints[key];
-      this.persistCheckpoints();
+      this.persistCheckpoints(key, true);
     }
   }
 }

@@ -68,6 +68,7 @@ import type {
   HydratedLocalPlaylist,
   LocalPlaylistSummary,
   PlaylistSummary,
+  PublicPlaylistView as PublicPlaylistData,
   QuotaStatus,
   RemoteSpotifyTrackSnapshot,
   SearchTrackResult,
@@ -82,6 +83,7 @@ import type {
 } from './types/playlist';
 import { TopBar, type AccountUserSummary } from './components/TopBar';
 import { EmailSignInCard } from './components/EmailSignInCard';
+import { PublicPlaylistView } from './components/PublicPlaylistView';
 import { PlaylistSidebar } from './components/PlaylistSidebar';
 import { PlaylistHeader } from './components/PlaylistHeader';
 import { TrackTable } from './components/TrackTable';
@@ -97,6 +99,17 @@ import { YouTubeSyncModal } from './components/YouTubeSyncModal';
 import { SpotifySyncModal } from './components/SpotifySyncModal';
 import { TidalSyncModal } from './components/TidalSyncModal';
 import { PinTrackBindingModal } from './components/PinTrackBindingModal';
+
+function parsePublicShareIdFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/p\/([^/]+)\/?$/);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
 
 function consumeYouTubeCallbackParams(): {
   connected: boolean;
@@ -164,6 +177,20 @@ export function App() {
   const [needsEmailConfirmation, setNeedsEmailConfirmation] = useState(false);
   const [authBannerError, setAuthBannerError] = useState<string | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Public Shared Playlist Route (/p/:shareId)
+  const [publicShareId, setPublicShareId] = useState<string | null>(() =>
+    parsePublicShareIdFromLocation(),
+  );
+  const [publicPlaylist, setPublicPlaylist] =
+    useState<PublicPlaylistData | null>(null);
+  const [isLoadingPublicPlaylist, setIsLoadingPublicPlaylist] = useState(() =>
+    Boolean(parsePublicShareIdFromLocation()),
+  );
+  const [publicPlaylistError, setPublicPlaylistError] = useState<string | null>(
+    null,
+  );
+  const [isCloningPublic, setIsCloningPublic] = useState(false);
 
   // Local Canonical Library State (Source of Truth)
   const [playlists, setPlaylists] = useState<LocalPlaylistSummary[]>([]);
@@ -515,8 +542,53 @@ export function App() {
     };
   }, [pushToast]);
 
+  // Track browser navigation for /p/:shareId public share routes
+  useEffect(() => {
+    const onPopState = () => {
+      setPublicShareId(parsePublicShareIdFromLocation());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Fetch public shared playlist when on /p/:shareId
+  useEffect(() => {
+    if (!publicShareId) {
+      setPublicPlaylist(null);
+      setPublicPlaylistError(null);
+      setIsLoadingPublicPlaylist(false);
+      return;
+    }
+    let active = true;
+    setIsLoadingPublicPlaylist(true);
+    setPublicPlaylistError(null);
+    void seiriApi
+      .getPublicPlaylist(publicShareId)
+      .then((data) => {
+        if (!active) return;
+        setPublicPlaylist(data);
+        document.title = `${data.name} — Seiri`;
+      })
+      .catch((err) => {
+        if (!active) return;
+        setPublicPlaylist(null);
+        setPublicPlaylistError(
+          err instanceof Error
+            ? err.message
+            : 'Shared playlist not found or is private.',
+        );
+      })
+      .finally(() => {
+        if (active) setIsLoadingPublicPlaylist(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [publicShareId]);
+
   // Load library once server auth config and Firebase auth state are resolved
   useEffect(() => {
+    if (publicShareId) return;
     if (!serverAuthConfig) return;
     if (serverAuthConfig.authRequired) {
       if (!authReady) return;
@@ -528,6 +600,7 @@ export function App() {
     void refreshLocalLibrary();
     void refreshYouTubeStatus();
   }, [
+    publicShareId,
     serverAuthConfig,
     authReady,
     firebaseUser,
@@ -1053,6 +1126,94 @@ export function App() {
     }
   };
 
+  const handleTogglePlaylistVisibility = async (
+    nextVisibility: 'private' | 'public',
+  ) => {
+    if (!activePlaylist || activePlaylist.visibility === nextVisibility) return;
+    setIsMutating(true);
+    try {
+      const res = await seiriApi.updateLocalPlaylist(activePlaylist.id, {
+        visibility: nextVisibility,
+      });
+      applyPlaylistMutationResult(res);
+      pushToast(
+        'success',
+        nextVisibility === 'public'
+          ? 'Playlist is now public'
+          : 'Playlist is now private',
+        nextVisibility === 'public'
+          ? 'Anyone with the share link can view this playlist.'
+          : 'The public share link has been disabled.',
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Could not update visibility',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  const handleRotateShareLink = async () => {
+    if (!activePlaylist) return;
+    setIsMutating(true);
+    try {
+      const res = await seiriApi.rotateShareLink(activePlaylist.id);
+      applyPlaylistMutationResult(res);
+      pushToast(
+        'success',
+        'Share link reset',
+        'The previous link no longer works. Copy your new link to share.',
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Could not reset share link',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  const handleCopyShareLink = () => {
+    pushToast('info', 'Share link copied to clipboard');
+  };
+
+  const handleOpenStudioFromPublic = () => {
+    window.history.pushState({}, 'Seiri', '/');
+    document.title = 'Seiri';
+    setPublicShareId(null);
+  };
+
+  const handleClonePublicPlaylist = async () => {
+    if (!publicShareId) return;
+    setIsCloningPublic(true);
+    try {
+      const res = await seiriApi.clonePublicPlaylist(publicShareId);
+      applyPlaylistMutationResult(res);
+      setSelectedPlaylistId(res.playlist.id);
+      window.history.pushState({}, 'Seiri', '/');
+      document.title = 'Seiri';
+      setPublicShareId(null);
+      pushToast(
+        'success',
+        'Saved to your library',
+        `“${res.playlist.name}” was saved as a private playlist.`,
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Could not save playlist',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setIsCloningPublic(false);
+    }
+  };
+
   const handleAddTracks = async (
     tracks: CanonicalTrackInput[],
     position?: number,
@@ -1430,6 +1591,37 @@ export function App() {
     pushToast('info', 'JSON exported');
   };
 
+  if (publicShareId) {
+    return (
+      <>
+        <PublicPlaylistView
+          shareId={publicShareId}
+          playlist={publicPlaylist}
+          isLoading={isLoadingPublicPlaylist}
+          errorMessage={publicPlaylistError}
+          isSignedIn={Boolean(firebaseUser)}
+          authRequired={authRequired}
+          isCloning={isCloningPublic}
+          isSigningIn={isSigningIn}
+          emailLinkSentTo={emailLinkSentTo}
+          needsEmailConfirmation={needsEmailConfirmation}
+          authError={authBannerError}
+          onSendEmailLink={handleSendEmailLink}
+          onConfirmEmailLink={handleConfirmEmailLink}
+          onResetEmailState={() => {
+            clearPendingSignInEmail();
+            setEmailLinkSentTo(null);
+            setNeedsEmailConfirmation(false);
+            setAuthBannerError(null);
+          }}
+          onCloneToLibrary={handleClonePublicPlaylist}
+          onOpenStudio={handleOpenStudioFromPublic}
+        />
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
   return (
     <div className="h-screen flex flex-col bg-[#0b0d10] text-[#f3f5f7] overflow-hidden">
       <TopBar
@@ -1500,6 +1692,11 @@ export function App() {
                 onUnlinkProvider={(provider) =>
                   void handleUnlinkProvider(provider)
                 }
+                onToggleVisibility={(vis) =>
+                  void handleTogglePlaylistVisibility(vis)
+                }
+                onRotateShareLink={() => void handleRotateShareLink()}
+                onCopyShareLink={handleCopyShareLink}
               />
 
               <TrackTable

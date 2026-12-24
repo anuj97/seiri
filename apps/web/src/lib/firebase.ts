@@ -93,7 +93,9 @@ export function clearPendingSignInEmail(): void {
 
 function getEmailContinueUrl(): string {
   if (typeof window === 'undefined') return 'http://localhost:5173/';
-  const url = new URL(window.location.origin + '/');
+  const url = new URL(
+    window.location.origin + (window.location.pathname || '/'),
+  );
   if (url.hostname === '127.0.0.1') {
     url.hostname = 'localhost';
   }

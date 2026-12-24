@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  Check,
+  Copy,
   CopyPlus,
   Database,
   Download,
@@ -13,6 +15,8 @@ import {
   Music2,
   Pencil,
   Plus,
+  RefreshCw,
+  Share2,
   Trash2,
 } from 'lucide-react';
 import { YouTubeIcon } from './YouTubeIcon';
@@ -41,6 +45,9 @@ interface PlaylistHeaderProps {
   onOpenYouTubeSync: (direction: 'push' | 'pull') => void;
   onOpenTidalSync: (direction: 'push' | 'pull') => void;
   onUnlinkProvider: (provider: SyncProvider) => void;
+  onToggleVisibility?: (visibility: 'private' | 'public') => void;
+  onRotateShareLink?: () => void;
+  onCopyShareLink?: (url: string) => void;
 }
 
 function stateLabel(state: ProviderSyncState): string {
@@ -72,20 +79,55 @@ export function PlaylistHeader({
   onOpenYouTubeSync,
   onOpenTidalSync,
   onUnlinkProvider,
+  onToggleVisibility,
+  onRotateShareLink,
+  onCopyShareLink,
 }: PlaylistHeaderProps) {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const shareMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!exportMenuOpen) return;
+    if (!exportMenuOpen && !shareMenuOpen) return;
     const handleOutside = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+      if (
+        exportMenuOpen &&
+        menuRef.current &&
+        !menuRef.current.contains(event.target as Node)
+      ) {
         setExportMenuOpen(false);
+      }
+      if (
+        shareMenuOpen &&
+        shareMenuRef.current &&
+        !shareMenuRef.current.contains(event.target as Node)
+      ) {
+        setShareMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
-  }, [exportMenuOpen]);
+  }, [exportMenuOpen, shareMenuOpen]);
+
+  const isPublic = playlist.visibility === 'public';
+  const shareUrl =
+    isPublic && playlist.shareId
+      ? `${typeof window !== 'undefined' ? window.location.origin : ''}/p/${encodeURIComponent(playlist.shareId)}`
+      : null;
+
+  const handleCopyLink = async () => {
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+    } catch {
+      // ignore clipboard errors in restricted environments
+    }
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2000);
+    onCopyShareLink?.(shareUrl);
+  };
 
   const spState: ProviderSyncState =
     summary?.spotifySyncState ??
@@ -122,17 +164,25 @@ export function PlaylistHeader({
               <Database className="w-3 h-3 text-[#1ed760]" />
               Local rev #{playlist.revision}
             </span>
-            <span className="inline-flex items-center gap-1 text-zinc-400">
-              {playlist.visibility === 'public' ? (
+            <button
+              type="button"
+              onClick={() => setShareMenuOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border transition-colors cursor-pointer ${
+                isPublic
+                  ? 'bg-sky-500/15 border-sky-400/35 text-sky-200 hover:bg-sky-500/25'
+                  : 'bg-white/[0.04] border-white/10 text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.08]'
+              }`}
+            >
+              {isPublic ? (
                 <>
-                  <Globe className="w-3 h-3" /> Public
+                  <Globe className="w-3 h-3 text-sky-400" /> Public
                 </>
               ) : (
                 <>
                   <Lock className="w-3 h-3" /> Private
                 </>
               )}
-            </span>
+            </button>
           </div>
 
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white truncate">
@@ -409,6 +459,126 @@ export function PlaylistHeader({
           <Pencil className="w-3.5 h-3.5" />
           Edit Details
         </button>
+
+        {/* Share & Visibility Popover */}
+        <div className="relative" ref={shareMenuRef}>
+          <button
+            type="button"
+            onClick={() => setShareMenuOpen((v) => !v)}
+            disabled={isBusy}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+              isPublic
+                ? 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-400/35 text-sky-200'
+                : 'bg-white/[0.06] hover:bg-white/[0.1] border-white/[0.09] text-zinc-200'
+            }`}
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            {isPublic ? 'Share Link' : 'Share'}
+          </button>
+
+          {shareMenuOpen && (
+            <div className="absolute left-0 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-2xl bg-[#181c24] border border-white/12 shadow-2xl shadow-black/60 p-4 space-y-3 z-30">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white">
+                  Playlist visibility
+                </span>
+                <span className="text-[11px] text-zinc-400">
+                  {isPublic ? 'Anyone with link' : 'Only you'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={isBusy || !isPublic}
+                  onClick={() => onToggleVisibility?.('private')}
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                    !isPublic
+                      ? 'bg-white/12 border-white/25 text-white'
+                      : 'bg-[#0e1116] border-white/[0.08] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Private
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy || isPublic}
+                  onClick={() => onToggleVisibility?.('public')}
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                    isPublic
+                      ? 'bg-sky-500/20 border-sky-400/40 text-sky-100'
+                      : 'bg-[#0e1116] border-white/[0.08] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5 text-sky-400" />
+                  Public
+                </button>
+              </div>
+
+              {isPublic && shareUrl ? (
+                <div className="space-y-2.5 pt-1 border-t border-white/[0.08]">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      readOnly
+                      aria-label="Public share link"
+                      value={shareUrl}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#0b0d10] border border-white/10 text-[11px] font-mono text-zinc-200 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyLink()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1ed760] hover:bg-[#22e668] text-zinc-950 font-semibold text-[11px] shrink-0 cursor-pointer"
+                    >
+                      {copiedLink ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <a
+                      href={shareUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Open public page
+                    </a>
+
+                    {onRotateShareLink && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={onRotateShareLink}
+                        className="inline-flex items-center gap-1 text-zinc-400 hover:text-amber-300 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        Reset link
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
+                  Switch to <span className="text-sky-300 font-medium">Public</span> to
+                  generate a read-only shareable link anyone can view.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
 
         <button
           type="button"

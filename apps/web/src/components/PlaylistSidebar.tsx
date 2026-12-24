@@ -304,7 +304,12 @@ export function PlaylistSidebar({
                   <div className="flex items-center justify-between gap-1.5 mt-0.5">
                     <div className="flex items-center gap-1 text-[11px] text-zinc-400">
                       {playlist.visibility === 'public' ? (
-                        <Globe className="w-3 h-3 text-zinc-500 shrink-0" />
+                        <span
+                          title="Public — shareable via link"
+                          className="inline-flex items-center"
+                        >
+                          <Globe className="w-3 h-3 text-sky-400 shrink-0" />
+                        </span>
                       ) : (
                         <Lock className="w-3 h-3 text-zinc-500 shrink-0" />
                       )}

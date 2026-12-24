@@ -4,6 +4,7 @@ import type {
   CreateLocalPlaylistInput,
   HydratedLocalPlaylist,
   LocalPlaylistSummary,
+  PublicPlaylistView,
   QuotaStatus,
   RemoteSpotifyTrackSnapshot,
   RemoteTidalTrackSnapshot,
@@ -152,6 +153,50 @@ export const seiriApi = {
     await apiRequest(
       `/api/library/playlists/${encodeURIComponent(playlistId)}`,
       { method: 'DELETE' },
+    );
+  },
+
+  async rotateShareLink(
+    playlistId: string,
+  ): Promise<{ playlist: HydratedLocalPlaylist; summary: LocalPlaylistSummary }> {
+    return apiRequest(
+      `/api/library/playlists/${encodeURIComponent(playlistId)}/share/rotate`,
+      { method: 'POST' },
+    );
+  },
+
+  async getPublicPlaylist(shareId: string): Promise<PublicPlaylistView> {
+    const response = await fetch(
+      `/api/public/playlists/${encodeURIComponent(shareId)}`,
+    );
+    const text = await response.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = { error: text };
+      }
+    }
+    if (!response.ok) {
+      const errMsg =
+        (parsed as { error?: string } | null)?.error ??
+        `Shared playlist unavailable (${response.status})`;
+      throw new SeiriApiError(response.status, errMsg);
+    }
+    return (parsed as { playlist: PublicPlaylistView }).playlist;
+  },
+
+  async clonePublicPlaylist(
+    shareId: string,
+    name?: string,
+  ): Promise<{ playlist: HydratedLocalPlaylist; summary: LocalPlaylistSummary }> {
+    return apiRequest(
+      `/api/public/playlists/${encodeURIComponent(shareId)}/clone`,
+      {
+        method: 'POST',
+        body: JSON.stringify(name ? { name } : {}),
+      },
     );
   },
 

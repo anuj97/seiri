@@ -6,6 +6,7 @@ import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import type {
   CanonicalTrack,
   LocalPlaylist,
+  PublicPlaylistView,
   SyncCheckpoint,
 } from '@seiri/shared';
 import {
@@ -29,19 +30,18 @@ export interface AuthenticatedUser {
 
 export interface UserStorePersistence {
   loadUserStore(uid: string): Promise<LocalLibraryStore>;
-  flushUserStore(uid: string, store: LocalLibraryStore): Promise<void>;
+  flushUserStore(
+    uid: string,
+    store: LocalLibraryStore,
+    ownerDisplayName?: string,
+  ): Promise<void>;
   ensureUserProfile(user: AuthenticatedUser): Promise<void>;
+  getPublicPlaylist(shareId: string): Promise<PublicPlaylistView | null>;
   saveOAuthState(state: string, uid: string, expiresAtMs: number): Promise<void>;
   consumeOAuthState(state: string): Promise<string | null>;
   loadQuotaLedger(): Promise<QuotaLedger>;
   flushQuotaLedger(quota: QuotaLedger): Promise<void>;
   verifyIdToken(token: string): Promise<AuthenticatedUser>;
-}
-
-interface KnownDocIds {
-  tracks: Set<string>;
-  playlists: Set<string>;
-  checkpoints: Set<string>;
 }
 
 function stripUndefinedDeep<T>(value: T): T {
@@ -115,8 +115,8 @@ export class FirestoreBackend implements UserStorePersistence {
   private readonly app: App;
   private readonly auth: Auth;
   private readonly db: Firestore;
-  private readonly knownDocIds = new Map<string, KnownDocIds>();
   private readonly ensuredProfiles = new Set<string>();
+  private readonly userDisplayNames = new Map<string, string>();
 
   constructor(config: FirebaseRuntimeConfig) {
     const existing = getApps()[0];
@@ -136,16 +136,19 @@ export class FirestoreBackend implements UserStorePersistence {
       (typeof decoded.name === 'string' && decoded.name.trim()) ||
       (typeof decoded.email === 'string' && decoded.email.split('@')[0]) ||
       'Seiri User';
+    const trimmedName = displayName.slice(0, 120);
+    this.userDisplayNames.set(decoded.uid, trimmedName);
     return {
       uid: decoded.uid,
       email: typeof decoded.email === 'string' ? decoded.email : null,
-      displayName: displayName.slice(0, 120),
+      displayName: trimmedName,
       photoURL: typeof decoded.picture === 'string' ? decoded.picture : null,
       emailVerified: Boolean(decoded.email_verified),
     };
   }
 
   async ensureUserProfile(user: AuthenticatedUser): Promise<void> {
+    this.userDisplayNames.set(user.uid, user.displayName.slice(0, 120));
     if (this.ensuredProfiles.has(user.uid)) return;
     const now = new Date().toISOString();
     const userRef = this.db.collection('users').doc(user.uid);
@@ -182,48 +185,44 @@ export class FirestoreBackend implements UserStorePersistence {
 
   async loadUserStore(uid: string): Promise<LocalLibraryStore> {
     const userDoc = this.db.collection('users').doc(uid);
-    const [tracksSnap, playlistsSnap, checkpointsSnap, ytAuthSnap] =
+    const [profileSnap, tracksSnap, playlistsSnap, checkpointsSnap, ytAuthSnap] =
       await Promise.all([
+        userDoc.get(),
         userDoc.collection('tracks').get(),
         userDoc.collection('playlists').get(),
         userDoc.collection('checkpoints').get(),
         this.db.collection('server_youtube_auth').doc(uid).get(),
       ]);
 
+    if (profileSnap.exists) {
+      const storedName = profileSnap.get('displayName');
+      if (typeof storedName === 'string' && storedName.trim()) {
+        this.userDisplayNames.set(uid, storedName.trim().slice(0, 120));
+      }
+    }
+
     const tracks: Record<string, CanonicalTrack> = {};
-    const trackIds = new Set<string>();
     for (const doc of tracksSnap.docs) {
       tracks[doc.id] = withoutOwnerId(doc.data()) as unknown as CanonicalTrack;
-      trackIds.add(doc.id);
     }
 
     const playlists: Record<string, LocalPlaylist> = {};
-    const playlistIds = new Set<string>();
     for (const doc of playlistsSnap.docs) {
       playlists[doc.id] = withoutOwnerId(
         doc.data(),
       ) as unknown as LocalPlaylist;
-      playlistIds.add(doc.id);
     }
 
     const checkpoints: Record<string, SyncCheckpoint> = {};
-    const checkpointIds = new Set<string>();
     for (const doc of checkpointsSnap.docs) {
       checkpoints[doc.id] = withoutOwnerId(
         doc.data(),
       ) as unknown as SyncCheckpoint;
-      checkpointIds.add(doc.id);
     }
 
     const youtubeAuth = ytAuthSnap.exists
       ? (ytAuthSnap.data() as StoredYouTubeAuth)
       : null;
-
-    this.knownDocIds.set(uid, {
-      tracks: trackIds,
-      playlists: playlistIds,
-      checkpoints: checkpointIds,
-    });
 
     const store = new LocalLibraryStore({
       mode: 'memory',
@@ -239,26 +238,32 @@ export class FirestoreBackend implements UserStorePersistence {
     return store;
   }
 
-  async flushUserStore(uid: string, store: LocalLibraryStore): Promise<void> {
+  async flushUserStore(
+    uid: string,
+    store: LocalLibraryStore,
+    ownerDisplayName?: string,
+  ): Promise<void> {
     const dirty = store.consumeDirtyFlags();
     if (
       !dirty.tracks &&
       !dirty.playlists &&
       !dirty.checkpoints &&
-      !dirty.youtubeAuth
+      !dirty.youtubeAuth &&
+      dirty.retiredShareIds.length === 0
     ) {
       return;
     }
 
-    const snapshot = store.getSnapshot();
-    const known = this.knownDocIds.get(uid) ?? {
-      tracks: new Set<string>(),
-      playlists: new Set<string>(),
-      checkpoints: new Set<string>(),
-    };
-    this.knownDocIds.set(uid, known);
+    if (ownerDisplayName?.trim()) {
+      this.userDisplayNames.set(uid, ownerDisplayName.trim().slice(0, 120));
+    }
+    const resolvedDisplayName =
+      this.userDisplayNames.get(uid) ?? 'Seiri Curator';
 
+    const snapshot = store.getSnapshot();
     const userDoc = this.db.collection('users').doc(uid);
+    const publicCol = this.db.collection('public_playlists');
+
     type BatchOp =
       | {
           kind: 'set';
@@ -270,59 +275,50 @@ export class FirestoreBackend implements UserStorePersistence {
 
     if (dirty.tracks) {
       const col = userDoc.collection('tracks');
-      const nextIds = new Set<string>();
-      for (const [id, track] of Object.entries(snapshot.tracks)) {
-        nextIds.add(id);
+      for (const trackId of dirty.dirtyTrackIds) {
+        const track = snapshot.tracks[trackId];
+        if (!track) continue;
         ops.push({
           kind: 'set',
-          ref: col.doc(id),
+          ref: col.doc(trackId),
           data: stripUndefinedDeep({ ...track, ownerId: uid }),
         });
       }
-      for (const prevId of known.tracks) {
-        if (!nextIds.has(prevId)) {
-          ops.push({ kind: 'delete', ref: col.doc(prevId) });
-        }
+      for (const deletedId of dirty.deletedTrackIds) {
+        ops.push({ kind: 'delete', ref: col.doc(deletedId) });
       }
-      known.tracks = nextIds;
     }
 
     if (dirty.playlists) {
       const col = userDoc.collection('playlists');
-      const nextIds = new Set<string>();
-      for (const [id, playlist] of Object.entries(snapshot.playlists)) {
-        nextIds.add(id);
+      for (const playlistId of dirty.dirtyPlaylistIds) {
+        const playlist = snapshot.playlists[playlistId];
+        if (!playlist) continue;
         ops.push({
           kind: 'set',
-          ref: col.doc(id),
+          ref: col.doc(playlistId),
           data: stripUndefinedDeep({ ...playlist, ownerId: uid }),
         });
       }
-      for (const prevId of known.playlists) {
-        if (!nextIds.has(prevId)) {
-          ops.push({ kind: 'delete', ref: col.doc(prevId) });
-        }
+      for (const deletedId of dirty.deletedPlaylistIds) {
+        ops.push({ kind: 'delete', ref: col.doc(deletedId) });
       }
-      known.playlists = nextIds;
     }
 
     if (dirty.checkpoints) {
       const col = userDoc.collection('checkpoints');
-      const nextIds = new Set<string>();
-      for (const [key, checkpoint] of Object.entries(snapshot.checkpoints)) {
-        nextIds.add(key);
+      for (const key of dirty.dirtyCheckpointIds) {
+        const checkpoint = snapshot.checkpoints[key];
+        if (!checkpoint) continue;
         ops.push({
           kind: 'set',
           ref: col.doc(key),
           data: stripUndefinedDeep({ ...checkpoint, id: key, ownerId: uid }),
         });
       }
-      for (const prevId of known.checkpoints) {
-        if (!nextIds.has(prevId)) {
-          ops.push({ kind: 'delete', ref: col.doc(prevId) });
-        }
+      for (const deletedKey of dirty.deletedCheckpointIds) {
+        ops.push({ kind: 'delete', ref: col.doc(deletedKey) });
       }
-      known.checkpoints = nextIds;
     }
 
     if (dirty.youtubeAuth) {
@@ -341,6 +337,53 @@ export class FirestoreBackend implements UserStorePersistence {
       }
     }
 
+    // Reconcile /public_playlists/{shareId} projections
+    const playlistsToPublish = new Set<string>();
+    for (const playlistId of dirty.dirtyPlaylistIds) {
+      const playlist = snapshot.playlists[playlistId];
+      if (playlist?.visibility === 'public' && playlist.shareId) {
+        playlistsToPublish.add(playlistId);
+      }
+    }
+    if (dirty.dirtyTrackIds.length > 0) {
+      const dirtyTrackSet = new Set(dirty.dirtyTrackIds);
+      for (const playlist of Object.values(snapshot.playlists)) {
+        if (playlist.visibility !== 'public' || !playlist.shareId) continue;
+        if (playlist.items.some((entry) => dirtyTrackSet.has(entry.trackId))) {
+          playlistsToPublish.add(playlist.id);
+        }
+      }
+    }
+
+    const activeShareIdsBeingWritten = new Set<string>();
+    for (const playlistId of playlistsToPublish) {
+      const view = store.buildPublicPlaylistView(
+        playlistId,
+        resolvedDisplayName,
+      );
+      if (!view) continue;
+      activeShareIdsBeingWritten.add(view.shareId);
+      ops.push({
+        kind: 'set',
+        ref: publicCol.doc(view.shareId),
+        data: stripUndefinedDeep({
+          ...view,
+          ownerId: uid,
+          playlistId,
+        }),
+      });
+    }
+
+    for (const retiredShareId of dirty.retiredShareIds) {
+      if (!retiredShareId || activeShareIdsBeingWritten.has(retiredShareId)) {
+        continue;
+      }
+      ops.push({
+        kind: 'delete',
+        ref: publicCol.doc(retiredShareId),
+      });
+    }
+
     const CHUNK_SIZE = 450;
     for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
       const batch = this.db.batch();
@@ -354,6 +397,23 @@ export class FirestoreBackend implements UserStorePersistence {
       }
       await batch.commit();
     }
+  }
+
+  async getPublicPlaylist(shareId: string): Promise<PublicPlaylistView | null> {
+    const trimmed = shareId.trim();
+    if (!trimmed || trimmed.length > 64 || !/^[A-Za-z0-9_-]+$/.test(trimmed)) {
+      return null;
+    }
+    const snap = await this.db.collection('public_playlists').doc(trimmed).get();
+    if (!snap.exists) return null;
+    const raw = snap.data() as Record<string, unknown> | undefined;
+    if (!raw) return null;
+
+    // Strip internal owner/playlist identifiers before returning publicly
+    const sanitized = { ...raw };
+    delete sanitized.ownerId;
+    delete sanitized.playlistId;
+    return sanitized as unknown as PublicPlaylistView;
   }
 
   async saveOAuthState(
