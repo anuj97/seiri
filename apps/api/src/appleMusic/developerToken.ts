@@ -30,10 +30,15 @@ export function normalizePemKey(raw: string): string {
 export function loadAppleMusicCredentials(
   env: NodeJS.ProcessEnv = process.env,
 ): AppleMusicCredentialsConfig | null {
-  const teamId = (env.APPLE_MUSIC_TEAM_ID ?? '').trim();
-  const keyId = (env.APPLE_MUSIC_KEY_ID ?? '').trim();
+  const teamId = (env.APPLE_MUSIC_TEAM_ID ?? env.APPLE_TEAM_ID ?? '').trim();
+  const keyId = (env.APPLE_MUSIC_KEY_ID ?? env.APPLE_KEY_ID ?? '').trim();
   let privateKeyPem = (env.APPLE_MUSIC_PRIVATE_KEY ?? '').trim();
+  const privateKeyBase64 = (env.APPLE_MUSIC_PRIVATE_KEY_BASE64 ?? '').trim();
   const keyPath = (env.APPLE_MUSIC_PRIVATE_KEY_PATH ?? '').trim();
+
+  if (!privateKeyPem && privateKeyBase64) {
+    privateKeyPem = Buffer.from(privateKeyBase64, 'base64').toString('utf8');
+  }
 
   if (!privateKeyPem && keyPath && fs.existsSync(keyPath)) {
     privateKeyPem = fs.readFileSync(keyPath, 'utf8');
