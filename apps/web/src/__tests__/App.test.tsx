@@ -4,6 +4,7 @@ import type {
   HydratedLocalPlaylist,
   LocalPlaylistSummary,
 } from '../types/playlist';
+import { TrackTable } from '../components/TrackTable';
 import { App } from '../App';
 
 function jsonRes(body: unknown, status = 200): Response {
@@ -186,6 +187,13 @@ describe('Seiri Local-First App UI', () => {
     expect(screen.getByText('Connect TIDAL')).toBeTruthy();
     expect(screen.getByText('Connect Apple Music')).toBeTruthy();
 
+    // 1b. Mobile/tablet Services sheet opens and lists all 4 providers
+    fireEvent.click(screen.getByLabelText('Manage connected music services'));
+    expect(screen.getByText('Connected Music Services')).toBeTruthy();
+    expect(screen.getByText('YouTube Music')).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('Close services sheet'));
+    expect(screen.queryByText('Connected Music Services')).toBeNull();
+
     // 2. Open Connect YouTube modal and verify official OAuth callback URI
     fireEvent.click(screen.getByText('Connect YouTube'));
     expect(
@@ -231,5 +239,125 @@ describe('Seiri Local-First App UI', () => {
     });
     expect(screen.getByText('Midnight City')).toBeTruthy();
     expect(screen.getByText('M83')).toBeTruthy();
+  });
+
+  it('renders touch-friendly mobile track cards when viewport is under 768px', () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query === '(max-width: 767px)',
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    try {
+      const now = new Date().toISOString();
+      const onReorderEntry = vi.fn();
+      const onInspectTrackBindings = vi.fn();
+
+      const { container } = render(
+        <TrackTable
+          playlist={{
+            id: 'pl_mobile_1',
+            name: 'Tokyo Midnight',
+            description: 'City pop classics',
+            visibility: 'private',
+            coverImageUrl: null,
+            revision: 1,
+            items: [],
+            hydratedItems: [
+              {
+                entryId: 'ent_1',
+                trackId: 'trk_1',
+                position: 0,
+                addedAt: now,
+                track: {
+                  id: 'trk_1',
+                  title: 'Plastic Love',
+                  artists: ['Mariya Takeuchi'],
+                  album: 'Variety',
+                  durationMs: 293_000,
+                  artworkUrl: null,
+                  explicit: false,
+                  isrc: 'JPWP08400001',
+                  releaseDate: null,
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+              {
+                entryId: 'ent_2',
+                trackId: 'trk_2',
+                position: 1,
+                addedAt: now,
+                track: {
+                  id: 'trk_2',
+                  title: 'Stay With Me',
+                  artists: ['Miki Matsubara'],
+                  album: 'Pocket Park',
+                  durationMs: 312_000,
+                  artworkUrl: null,
+                  explicit: false,
+                  isrc: null,
+                  releaseDate: null,
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+            totalDurationMs: 605_000,
+            links: {},
+            createdAt: now,
+            updatedAt: now,
+          }}
+          isLoading={false}
+          isMutating={false}
+          selectedEntryIds={new Set()}
+          onToggleSelectRow={vi.fn()}
+          onSelectAllVisible={vi.fn()}
+          onClearSelection={vi.fn()}
+          onReorderEntry={onReorderEntry}
+          onCommitLocalOrder={vi.fn()}
+          onRemoveEntries={vi.fn()}
+          onOpenTransferModal={vi.fn()}
+          onInspectTrackBindings={onInspectTrackBindings}
+          onOpenAddTracks={vi.fn()}
+        />,
+      );
+
+      // Mobile view should render card list instead of desktop table
+      expect(container.querySelector('table')).toBeNull();
+      expect(screen.getByText('Plastic Love')).toBeTruthy();
+      expect(screen.getByText('Stay With Me')).toBeTruthy();
+      expect(screen.getByText('Select all')).toBeTruthy();
+
+      // Touch reorder button moves second track up
+      fireEvent.click(screen.getByLabelText('Move Stay With Me up'));
+      expect(onReorderEntry).toHaveBeenCalledWith(1, 0);
+
+      // Cross-platform binding button opens inspector for the track
+      fireEvent.click(
+        screen.getAllByTitle(
+          'Inspect or pin Spotify, YouTube, TIDAL & Apple Music track bindings',
+        )[0],
+      );
+      expect(onInspectTrackBindings).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'trk_1', title: 'Plastic Love' }),
+      );
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
   });
 });

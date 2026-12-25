@@ -289,14 +289,14 @@ export function TidalSyncModal({
     plan?.unmappedLocalTracks.filter((t) => Boolean(t.isrc)).length ?? 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div
         className="fixed inset-0 bg-black/75 backdrop-blur-xs"
         onClick={isExecuting ? undefined : onClose}
       />
 
-      <div className="relative z-10 w-full max-w-2xl rounded-2xl bg-[#141820] border border-white/10 shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+      <div className="relative z-10 w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl bg-[#141820] border-t sm:border border-white/10 shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88dvh]">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 flex items-center justify-center shrink-0">
               <TidalIcon className="w-4 h-4" />
@@ -305,7 +305,7 @@ export function TidalSyncModal({
               <h2 className="text-base font-semibold text-white truncate">
                 Sync with TIDAL · {playlist.name}
               </h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
+              <p className="text-xs text-zinc-400 mt-0.5 truncate">
                 Official TIDAL OpenAPI v2 · Region{' '}
                 <span className="font-mono text-zinc-300">{tidalUser.countryCode}</span>{' '}
                 · Local is source of truth
@@ -317,48 +317,48 @@ export function TidalSyncModal({
             disabled={isExecuting}
             onClick={onClose}
             aria-label="Close TIDAL sync modal"
-            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-5 py-3.5 bg-[#0e1116] border-b border-white/[0.06] space-y-3">
+        <div className="px-4 sm:px-5 py-3 sm:py-3.5 bg-[#0e1116] border-b border-white/[0.06] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07] w-fit">
+            <div className="grid grid-cols-2 sm:flex gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07] w-full sm:w-fit">
               <button
                 type="button"
                 disabled={isExecuting}
                 onClick={() => setDirection('push')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
                   direction === 'push'
                     ? 'bg-cyan-400 text-zinc-950 font-semibold'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <ArrowUpFromLine className="w-3.5 h-3.5" />
-                Push (Local → TIDAL)
+                <ArrowUpFromLine className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Push (Local → TIDAL)</span>
               </button>
               <button
                 type="button"
                 disabled={isExecuting}
                 onClick={() => setDirection('pull')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
                   direction === 'pull'
                     ? 'bg-cyan-400 text-zinc-950 font-semibold'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <ArrowDownToLine className="w-3.5 h-3.5" />
-                Pull (TIDAL → Local)
+                <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Pull (TIDAL → Local)</span>
               </button>
             </div>
 
             {direction === 'push' && targetPlaylistId === '__new__' && (
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex items-center gap-2 text-xs w-full sm:w-auto">
                 <label
                   htmlFor="tidal-access-type"
-                  className="text-zinc-400 text-[11px]"
+                  className="text-zinc-400 text-[11px] shrink-0"
                 >
                   Visibility:
                 </label>
@@ -369,7 +369,7 @@ export function TidalSyncModal({
                   onChange={(e) =>
                     setNewAccessType(e.target.value as TidalWritableAccessType)
                   }
-                  className="px-2.5 py-1 rounded-lg bg-[#0b0d10] border border-white/10 text-xs text-zinc-200 focus:outline-none focus:border-cyan-400/60"
+                  className="flex-1 sm:flex-initial px-2.5 py-1.5 sm:py-1 rounded-lg bg-[#0b0d10] border border-white/10 text-base sm:text-xs text-zinc-200 focus:outline-none focus:border-cyan-400/60"
                 >
                   <option value="UNLISTED">Unlisted (link-only)</option>
                   <option value="PUBLIC">Public</option>
@@ -382,7 +382,7 @@ export function TidalSyncModal({
             value={targetPlaylistId}
             disabled={isExecuting}
             onChange={(e) => setTargetPlaylistId(e.target.value)}
-            className="w-full px-3 py-2 rounded-xl bg-[#0b0d10] border border-white/10 text-xs text-white focus:outline-none focus:border-cyan-400/60"
+            className="w-full px-3 py-2 rounded-xl bg-[#0b0d10] border border-white/10 text-base sm:text-xs text-white focus:outline-none focus:border-cyan-400/60"
           >
             {direction === 'push' && (
               <option value="__new__">
@@ -397,7 +397,7 @@ export function TidalSyncModal({
           </select>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {error && (
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 p-3 text-xs text-rose-200 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -574,7 +574,7 @@ export function TidalSyncModal({
                                 }))
                               }
                               placeholder="Or paste TIDAL track URL / ID…"
-                              className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0b0d10] border border-white/10 text-[11px] font-mono text-white placeholder:text-zinc-600 focus:outline-none focus:border-cyan-400/60"
+                              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#0b0d10] border border-white/10 text-base sm:text-[11px] font-mono text-white placeholder:text-zinc-600 focus:outline-none focus:border-cyan-400/60"
                             />
                             <button
                               type="button"
@@ -719,7 +719,7 @@ export function TidalSyncModal({
           ) : null}
         </div>
 
-        <div className="px-5 py-4 border-t border-white/[0.08] bg-[#0e1116] flex items-center justify-end gap-2">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:pb-4 border-t border-white/[0.08] bg-[#0e1116] flex items-center justify-end gap-2">
           <button
             type="button"
             disabled={isExecuting}

@@ -52,14 +52,14 @@ export function PlaylistFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div
         className="fixed inset-0 bg-black/70 backdrop-blur-xs"
         onClick={onClose}
       />
 
-      <div className="relative z-10 w-full max-w-md rounded-2xl bg-[#141820] border border-white/10 shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+      <div className="relative z-10 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl bg-[#141820] border-t sm:border border-white/10 shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between shrink-0">
           <h2 className="text-base font-semibold text-white">
             {mode === 'create'
               ? 'Create Local Playlist'
@@ -75,7 +75,10 @@ export function PlaylistFormModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form
+          onSubmit={handleSubmit}
+          className="p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-4 overflow-y-auto"
+        >
           <div>
             <label
               htmlFor="pl-name"
@@ -92,7 +95,7 @@ export function PlaylistFormModal({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Late Night Focus"
-              className="w-full px-3.5 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-sm text-white placeholder:text-zinc-600"
+              className="w-full px-3.5 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-base sm:text-sm text-white placeholder:text-zinc-600"
             />
           </div>
 
@@ -110,7 +113,7 @@ export function PlaylistFormModal({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Optional notes, mood, or genres…"
-              className="w-full px-3.5 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-sm text-white placeholder:text-zinc-600 resize-none"
+              className="w-full px-3.5 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-base sm:text-sm text-white placeholder:text-zinc-600 resize-none"
             />
           </div>
 

@@ -1789,7 +1789,7 @@ export function App() {
 
   if (!serverAuthConfig) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#0b0d10] text-[#f3f5f7] p-8">
+      <div className="min-h-dvh flex flex-col items-center justify-center bg-[#0b0d10] text-[#f3f5f7] p-8">
         <div className="w-11 h-11 rounded-xl bg-[#1ed760]/12 border border-white/10 flex items-center justify-center text-[#1ed760] mb-3">
           <Disc3 className="w-5 h-5 animate-spin" />
         </div>
@@ -1824,7 +1824,7 @@ export function App() {
   }
 
   return (
-    <div className="h-screen flex flex-col bg-[#0b0d10] text-[#f3f5f7] overflow-hidden">
+    <div className="h-dvh flex flex-col bg-[#0b0d10] text-[#f3f5f7] overflow-hidden">
       <TopBar
         authRequired={authRequired}
         storageMode={storageMode}
@@ -1878,7 +1878,7 @@ export function App() {
           }
         />
 
-        <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0b0d10]">
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0b0d10] overflow-y-auto lg:overflow-hidden">
           {activePlaylist ? (
             <>
               <PlaylistHeader
@@ -1926,20 +1926,20 @@ export function App() {
               />
             </>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <div className="flex-1 flex flex-col items-center justify-center px-4 py-8 sm:p-8 text-center">
               <div className="max-w-2xl w-full space-y-5">
-                <div className="w-14 h-14 rounded-2xl bg-[#1ed760]/12 border border-[#1ed760]/30 flex items-center justify-center text-[#1ed760] mx-auto">
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-[#1ed760]/12 border border-[#1ed760]/30 flex items-center justify-center text-[#1ed760] mx-auto">
                   {isLoadingLibrary ? (
-                    <Disc3 className="w-7 h-7 animate-spin" />
+                    <Disc3 className="w-6 h-6 sm:w-7 sm:h-7 animate-spin" />
                   ) : storageMode === 'firestore' ? (
-                    <Cloud className="w-7 h-7" />
+                    <Cloud className="w-6 h-6 sm:w-7 sm:h-7" />
                   ) : (
-                    <Database className="w-7 h-7" />
+                    <Database className="w-6 h-6 sm:w-7 sm:h-7" />
                   )}
                 </div>
 
                 <div>
-                  <h2 className="text-xl font-semibold text-white">
+                  <h2 className="text-lg sm:text-xl font-semibold text-white">
                     {isLoadingLibrary
                       ? storageMode === 'firestore'
                         ? 'Loading your cloud library…'
@@ -1975,64 +1975,64 @@ export function App() {
                 </div>
 
                 {!isLoadingLibrary && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runWhenSignedIn(() => setPlaylistModal('create'))
-                        }
-                        className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-white/10 text-xs font-semibold text-white cursor-pointer transition-colors"
-                      >
-                        <Plus className="w-5 h-5 text-[#1ed760]" />
-                        {storageMode === 'firestore'
-                          ? 'New Playlist'
-                          : 'New Local Playlist'}
-                      </button>
+                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runWhenSignedIn(() => setPlaylistModal('create'))
+                      }
+                      className="col-span-2 lg:col-span-1 flex flex-col items-center gap-2 p-3.5 sm:p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-white/10 text-xs font-semibold text-white cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-5 h-5 text-[#1ed760]" />
+                      {storageMode === 'firestore'
+                        ? 'New Playlist'
+                        : 'New Local Playlist'}
+                    </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runWhenSignedIn(() => void openImportSpotify())
-                        }
-                        className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-[#1ed760]/25 text-xs font-semibold text-[#1ed760] cursor-pointer transition-colors"
-                      >
-                        <Download className="w-5 h-5" />
-                        Import from Spotify
-                      </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runWhenSignedIn(() => void openImportSpotify())
+                      }
+                      className="flex flex-col items-center gap-2 p-3.5 sm:p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-[#1ed760]/25 text-xs font-semibold text-[#1ed760] cursor-pointer transition-colors"
+                    >
+                      <Download className="w-5 h-5" />
+                      Import from Spotify
+                    </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runWhenSignedIn(() => void openImportYouTube())
-                        }
-                        className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-rose-500/25 text-xs font-semibold text-rose-300 cursor-pointer transition-colors"
-                      >
-                        <YouTubeIcon className="w-5 h-5" />
-                        Import from YouTube
-                      </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runWhenSignedIn(() => void openImportYouTube())
+                      }
+                      className="flex flex-col items-center gap-2 p-3.5 sm:p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-rose-500/25 text-xs font-semibold text-rose-300 cursor-pointer transition-colors"
+                    >
+                      <YouTubeIcon className="w-5 h-5" />
+                      Import from YouTube
+                    </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runWhenSignedIn(() => void openImportTidal())
-                        }
-                        className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-cyan-400/25 text-xs font-semibold text-cyan-300 cursor-pointer transition-colors"
-                      >
-                        <TidalIcon className="w-5 h-5" />
-                        Import from TIDAL
-                      </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runWhenSignedIn(() => void openImportTidal())
+                      }
+                      className="flex flex-col items-center gap-2 p-3.5 sm:p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-cyan-400/25 text-xs font-semibold text-cyan-300 cursor-pointer transition-colors"
+                    >
+                      <TidalIcon className="w-5 h-5" />
+                      Import from TIDAL
+                    </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runWhenSignedIn(() => void openImportAppleMusic())
-                        }
-                        className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-[#fa233b]/30 text-xs font-semibold text-[#ff5c70] cursor-pointer transition-colors"
-                      >
-                        <AppleMusicIcon className="w-5 h-5" />
-                        Import from Apple Music
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runWhenSignedIn(() => void openImportAppleMusic())
+                      }
+                      className="flex flex-col items-center gap-2 p-3.5 sm:p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-[#fa233b]/30 text-xs font-semibold text-[#ff5c70] cursor-pointer transition-colors"
+                    >
+                      <AppleMusicIcon className="w-5 h-5" />
+                      Import from Apple Music
+                    </button>
+                  </div>
                 )}
               </div>
             </div>

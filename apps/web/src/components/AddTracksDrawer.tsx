@@ -374,14 +374,14 @@ export function AddTracksDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
+    <div className="fixed inset-0 z-50 flex justify-end h-dvh">
       <div
         className="fixed inset-0 bg-black/65 backdrop-blur-xs"
         onClick={onClose}
       />
 
-      <div className="relative z-10 w-full max-w-lg h-full bg-[#11151b] border-l border-white/10 shadow-2xl flex flex-col">
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+      <div className="relative z-10 w-full sm:max-w-lg h-full bg-[#11151b] sm:border-l border-white/10 shadow-2xl flex flex-col pb-[env(safe-area-inset-bottom)]">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-white">
               Add Tracks to Local Playlist
@@ -400,12 +400,12 @@ export function AddTracksDrawer({
           </button>
         </div>
 
-        <div className="px-5 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-3 bg-[#0e1116]">
-          <div className="flex flex-wrap gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07]">
+        <div className="px-4 sm:px-5 py-3 border-b border-white/[0.06] flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 bg-[#0e1116]">
+          <div className="flex items-center gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07] overflow-x-auto">
             <button
               type="button"
               onClick={() => setTab('spotify')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                 tab === 'spotify'
                   ? 'bg-white/12 text-white'
                   : 'text-zinc-400 hover:text-zinc-200'
@@ -417,7 +417,7 @@ export function AddTracksDrawer({
             <button
               type="button"
               onClick={() => setTab('tidal')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                 tab === 'tidal'
                   ? 'bg-white/12 text-white'
                   : 'text-zinc-400 hover:text-zinc-200'
@@ -429,7 +429,7 @@ export function AddTracksDrawer({
             <button
               type="button"
               onClick={() => setTab('apple-music')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                 tab === 'apple-music'
                   ? 'bg-white/12 text-white'
                   : 'text-zinc-400 hover:text-zinc-200'
@@ -441,7 +441,7 @@ export function AddTracksDrawer({
             <button
               type="button"
               onClick={() => setTab('manual')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                 tab === 'manual'
                   ? 'bg-white/12 text-white'
                   : 'text-zinc-400 hover:text-zinc-200'
@@ -493,7 +493,7 @@ export function AddTracksDrawer({
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Search Spotify songs, artists, or albums…"
-                    className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-sm text-white placeholder:text-zinc-500"
+                    className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-base sm:text-sm text-white placeholder:text-zinc-500"
                   />
                   {query && (
                     <button
@@ -633,7 +633,7 @@ export function AddTracksDrawer({
                     value={tidalQuery}
                     onChange={(e) => setTidalQuery(e.target.value)}
                     placeholder="Search TIDAL songs, artists, or albums…"
-                    className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-cyan-400/70 focus:outline-none text-sm text-white placeholder:text-zinc-500"
+                    className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-cyan-400/70 focus:outline-none text-base sm:text-sm text-white placeholder:text-zinc-500"
                   />
                   {tidalQuery && (
                     <button
@@ -764,7 +764,7 @@ export function AddTracksDrawer({
                     value={amQuery}
                     onChange={(e) => setAmQuery(e.target.value)}
                     placeholder="Search Apple Music songs, artists, or albums…"
-                    className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#fa233b]/70 focus:outline-none text-sm text-white placeholder:text-zinc-500"
+                    className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#fa233b]/70 focus:outline-none text-base sm:text-sm text-white placeholder:text-zinc-500"
                   />
                   {amQuery && (
                     <button
@@ -864,7 +864,10 @@ export function AddTracksDrawer({
             </div>
           )
         ) : (
-          <form onSubmit={handleAddManual} className="p-5 space-y-4">
+          <form
+            onSubmit={handleAddManual}
+            className="flex-1 overflow-y-auto p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-4"
+          >
             <p className="text-xs text-zinc-400 leading-relaxed">
               Add a canonical track directly to your local playlist. When you
               push to Spotify, YouTube Music, TIDAL, or Apple Music, Seiri will
@@ -885,7 +888,7 @@ export function AddTracksDrawer({
                 value={manualTitle}
                 onChange={(e) => setManualTitle(e.target.value)}
                 placeholder="e.g. Midnight City"
-                className="w-full px-3.5 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-sm text-white placeholder:text-zinc-600"
+                className="w-full px-3.5 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-base sm:text-sm text-white placeholder:text-zinc-600"
               />
             </div>
 
@@ -903,7 +906,7 @@ export function AddTracksDrawer({
                 value={manualArtist}
                 onChange={(e) => setManualArtist(e.target.value)}
                 placeholder="e.g. M83"
-                className="w-full px-3.5 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-sm text-white placeholder:text-zinc-600"
+                className="w-full px-3.5 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-base sm:text-sm text-white placeholder:text-zinc-600"
               />
             </div>
 
@@ -920,7 +923,7 @@ export function AddTracksDrawer({
                 value={manualAlbum}
                 onChange={(e) => setManualAlbum(e.target.value)}
                 placeholder="e.g. Hurry Up, We're Dreaming"
-                className="w-full px-3.5 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-sm text-white placeholder:text-zinc-600"
+                className="w-full px-3.5 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/70 focus:outline-none text-base sm:text-sm text-white placeholder:text-zinc-600"
               />
             </div>
 

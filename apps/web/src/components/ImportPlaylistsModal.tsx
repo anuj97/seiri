@@ -121,37 +121,37 @@ export function ImportPlaylistsModal({
         : 'YouTube';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div
         className="fixed inset-0 bg-black/75 backdrop-blur-xs"
         onClick={onClose}
       />
 
-      <div className="relative z-10 w-full max-w-2xl rounded-2xl bg-[#141820] border border-white/10 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+      <div className="relative z-10 w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl bg-[#141820] border-t sm:border border-white/10 shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[85dvh] pb-[env(safe-area-inset-bottom)]">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             {isSpotify ? (
-              <div className="w-8 h-8 rounded-lg bg-[#1ed760]/15 border border-[#1ed760]/30 text-[#1ed760] flex items-center justify-center">
+              <div className="w-8 h-8 rounded-lg bg-[#1ed760]/15 border border-[#1ed760]/30 text-[#1ed760] flex items-center justify-center shrink-0">
                 <Download className="w-4 h-4" />
               </div>
             ) : isTidal ? (
-              <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 flex items-center justify-center shrink-0">
                 <TidalIcon className="w-4 h-4" />
               </div>
             ) : isAppleMusic ? (
-              <div className="w-8 h-8 rounded-lg bg-[#fa233b]/15 border border-[#fa233b]/35 text-[#ff4d62] flex items-center justify-center">
+              <div className="w-8 h-8 rounded-lg bg-[#fa233b]/15 border border-[#fa233b]/35 text-[#ff4d62] flex items-center justify-center shrink-0">
                 <AppleMusicIcon className="w-4 h-4" />
               </div>
             ) : (
-              <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
                 <YouTubeIcon className="w-4 h-4" />
               </div>
             )}
-            <div>
-              <h2 className="text-base font-semibold text-white">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-white truncate">
                 Import or Link {providerLabel} Playlists
               </h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
+              <p className="text-xs text-zinc-400 mt-0.5 line-clamp-2">
                 {isSpotify
                   ? 'Pull Spotify playlists into your canonical local library.'
                   : isTidal
@@ -167,14 +167,14 @@ export function ImportPlaylistsModal({
             type="button"
             onClick={onClose}
             aria-label="Close import modal"
-            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+            className="p-2 sm:p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Search bar */}
-        <div className="px-5 py-3 border-b border-white/[0.06] bg-[#0e1116]">
+        <div className="px-4 sm:px-5 py-3 border-b border-white/[0.06] bg-[#0e1116]">
           <div className="relative">
             <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -183,13 +183,13 @@ export function ImportPlaylistsModal({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={`Search your ${providerLabel} playlists…`}
-              className="w-full pl-9 pr-4 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/60 focus:outline-none text-xs text-white placeholder:text-zinc-500"
+              className="w-full pl-9 pr-4 py-2 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#1ed760]/60 focus:outline-none text-base sm:text-xs text-white placeholder:text-zinc-500"
             />
           </div>
         </div>
 
         {/* List */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-2">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-2">
           {isLoadingRemote ? (
             <div className="py-14 flex flex-col items-center justify-center gap-2 text-xs text-zinc-400">
               <Loader2 className="w-5 h-5 animate-spin text-[#1ed760]" />

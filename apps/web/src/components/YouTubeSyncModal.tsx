@@ -231,15 +231,15 @@ export function YouTubeSyncModal({
       .length ?? 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div
         className="fixed inset-0 bg-black/75 backdrop-blur-xs"
         onClick={isExecuting ? undefined : onClose}
       />
 
-      <div className="relative z-10 w-full max-w-2xl rounded-2xl bg-[#141820] border border-white/10 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="relative z-10 w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl bg-[#141820] border-t sm:border border-white/10 shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[90dvh]">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
               <YouTubeIcon className="w-4 h-4" />
@@ -248,7 +248,7 @@ export function YouTubeSyncModal({
               <h2 className="text-base font-semibold text-white truncate">
                 Sync with YouTube Music · {playlist.name}
               </h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
+              <p className="text-xs text-zinc-400 mt-0.5 truncate">
                 Official YouTube Data API v3 · Tuned for YouTube Music official
                 audio (ATV)
               </p>
@@ -259,41 +259,41 @@ export function YouTubeSyncModal({
             disabled={isExecuting}
             onClick={onClose}
             aria-label="Close YouTube sync modal"
-            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer disabled:opacity-30"
+            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer disabled:opacity-30 shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Direction + Target Controls */}
-        <div className="px-5 py-3.5 bg-[#0e1116] border-b border-white/[0.06] space-y-3">
+        <div className="px-4 sm:px-5 py-3 sm:py-3.5 bg-[#0e1116] border-b border-white/[0.06] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07]">
+            <div className="grid grid-cols-2 sm:flex gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07] w-full sm:w-fit">
               <button
                 type="button"
                 disabled={isExecuting}
                 onClick={() => setDirection('push')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
                   direction === 'push'
                     ? 'bg-rose-500 text-white'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <ArrowUpFromLine className="w-3.5 h-3.5" />
-                Push (Local → YouTube)
+                <ArrowUpFromLine className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Push (Local → YouTube)</span>
               </button>
               <button
                 type="button"
                 disabled={isExecuting}
                 onClick={() => setDirection('pull')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
                   direction === 'pull'
                     ? 'bg-rose-500 text-white'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <ArrowDownToLine className="w-3.5 h-3.5" />
-                Pull (YouTube → Local)
+                <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Pull (YouTube → Local)</span>
               </button>
             </div>
 
@@ -312,7 +312,7 @@ export function YouTubeSyncModal({
               value={targetPlaylistId}
               disabled={isExecuting}
               onChange={(e) => setTargetPlaylistId(e.target.value)}
-              className="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-[#0b0d10] border border-white/10 text-xs text-white focus:outline-none focus:border-rose-400/60"
+              className="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-[#0b0d10] border border-white/10 text-base sm:text-xs text-white focus:outline-none focus:border-rose-400/60"
             >
               {direction === 'push' && (
                 <option value="__new__">
@@ -333,7 +333,7 @@ export function YouTubeSyncModal({
                 onChange={(e) =>
                   setPrivacyStatus(e.target.value as YouTubePrivacyStatus)
                 }
-                className="px-3 py-2 rounded-xl bg-[#0b0d10] border border-white/10 text-xs text-zinc-200"
+                className="w-full sm:w-auto px-3 py-2 rounded-xl bg-[#0b0d10] border border-white/10 text-base sm:text-xs text-zinc-200"
               >
                 <option value="private">Private</option>
                 <option value="unlisted">Unlisted</option>
@@ -374,7 +374,7 @@ export function YouTubeSyncModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {planError && (
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 p-3 text-xs text-rose-200 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -696,7 +696,7 @@ export function YouTubeSyncModal({
                               }))
                             }
                             placeholder="Or paste YouTube URL / ID (0 search quota)…"
-                            className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#0b0d10] border border-white/10 text-[11px] font-mono text-zinc-200 placeholder:text-zinc-600"
+                            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#0b0d10] border border-white/10 text-base sm:text-[11px] font-mono text-zinc-200 placeholder:text-zinc-600"
                           />
                           <button
                             type="button"
@@ -822,11 +822,11 @@ export function YouTubeSyncModal({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-4 border-t border-white/[0.08] bg-[#0e1116] flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:pb-4 border-t border-white/[0.08] bg-[#0e1116] flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
           <span className="text-[11px] text-zinc-500">
             All matches are cached locally in <code className="font-mono">apps/api/.data/</code>
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-end gap-2">
             <button
               type="button"
               disabled={isExecuting}

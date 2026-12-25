@@ -46,19 +46,19 @@ export function TransferTracksModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div
         className="fixed inset-0 bg-black/70 backdrop-blur-xs"
         onClick={onClose}
       />
 
-      <div className="relative z-10 w-full max-w-md rounded-2xl bg-[#141820] border border-white/10 shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-white">
+      <div className="relative z-10 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl bg-[#141820] border-t sm:border border-white/10 shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-white truncate">
               Copy or Move Local Tracks
             </h2>
-            <p className="text-xs text-zinc-400 mt-0.5 tabular-nums">
+            <p className="text-xs text-zinc-400 mt-0.5 tabular-nums truncate">
               {selectedCount} {selectedCount === 1 ? 'track' : 'tracks'} from{' '}
               <span className="text-zinc-200">{sourcePlaylistName}</span>
             </p>
@@ -67,13 +67,13 @@ export function TransferTracksModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-4 overflow-y-auto">
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"

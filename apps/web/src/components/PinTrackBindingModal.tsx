@@ -232,14 +232,14 @@ export function PinTrackBindingModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div
         className="fixed inset-0 bg-black/75 backdrop-blur-xs"
         onClick={onClose}
       />
 
-      <div className="relative z-10 w-full max-w-lg rounded-2xl bg-[#141820] border border-white/10 shadow-2xl overflow-hidden max-h-[88vh] flex flex-col">
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+      <div className="relative z-10 w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl bg-[#141820] border-t sm:border border-white/10 shadow-2xl overflow-hidden max-h-[92dvh] sm:max-h-[88dvh] flex flex-col">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-white truncate">
               Track Cross-Platform Links
@@ -252,13 +252,13 @@ export function PinTrackBindingModal({
             type="button"
             onClick={onClose}
             aria-label="Close track links modal"
-            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-5 overflow-y-auto">
+        <div className="p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-5 overflow-y-auto">
           {/* YouTube Binding */}
           <div className="rounded-xl bg-[#0b0d10] border border-white/[0.08] p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -317,7 +317,7 @@ export function PinTrackBindingModal({
                   onChange={(e) => setYtInput(e.target.value)}
                   placeholder="https://music.youtube.com/watch?v=..."
                   disabled={!youtubeConnected}
-                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-rose-400/60 focus:outline-none text-xs font-mono text-white placeholder:text-zinc-600 disabled:opacity-50"
+                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-rose-400/60 focus:outline-none text-base sm:text-xs min-w-0 font-mono text-white placeholder:text-zinc-600 disabled:opacity-50"
                 />
                 <button
                   type="submit"
@@ -376,7 +376,7 @@ export function PinTrackBindingModal({
                   onChange={(e) => setSpQuery(e.target.value)}
                   placeholder={`${track.artists[0] ?? ''} ${track.title}`.trim()}
                   disabled={!spotifyConnected}
-                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-[#1ed760]/60 focus:outline-none text-xs text-white placeholder:text-zinc-500 disabled:opacity-50"
+                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-[#1ed760]/60 focus:outline-none text-base sm:text-xs min-w-0 text-white placeholder:text-zinc-500 disabled:opacity-50"
                 />
                 <button
                   type="submit"
@@ -469,7 +469,7 @@ export function PinTrackBindingModal({
                   value={tdInput}
                   onChange={(e) => setTdInput(e.target.value)}
                   placeholder="https://listen.tidal.com/track/123456789"
-                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-cyan-400/60 focus:outline-none text-xs font-mono text-white placeholder:text-zinc-600"
+                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-cyan-400/60 focus:outline-none text-base sm:text-xs min-w-0 font-mono text-white placeholder:text-zinc-600"
                 />
                 <button
                   type="submit"
@@ -492,7 +492,7 @@ export function PinTrackBindingModal({
                   onChange={(e) => setTdQuery(e.target.value)}
                   placeholder={`${track.artists[0] ?? ''} ${track.title}`.trim()}
                   disabled={!tidalConnected}
-                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-cyan-400/60 focus:outline-none text-xs text-white placeholder:text-zinc-500 disabled:opacity-50"
+                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-cyan-400/60 focus:outline-none text-base sm:text-xs min-w-0 text-white placeholder:text-zinc-500 disabled:opacity-50"
                 />
                 <button
                   type="submit"
@@ -598,7 +598,7 @@ export function PinTrackBindingModal({
                   value={amInput}
                   onChange={(e) => setAmInput(e.target.value)}
                   placeholder="https://music.apple.com/us/song/.../1234567890"
-                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-[#fa233b]/60 focus:outline-none text-xs font-mono text-white placeholder:text-zinc-600"
+                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-[#fa233b]/60 focus:outline-none text-base sm:text-xs min-w-0 font-mono text-white placeholder:text-zinc-600"
                 />
                 <button
                   type="submit"
@@ -621,7 +621,7 @@ export function PinTrackBindingModal({
                   onChange={(e) => setAmQuery(e.target.value)}
                   placeholder={`${track.title} ${track.artists[0] ?? ''}`.trim()}
                   disabled={!appleMusicConnected}
-                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-[#fa233b]/60 focus:outline-none text-xs text-white placeholder:text-zinc-500 disabled:opacity-50"
+                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-[#fa233b]/60 focus:outline-none text-base sm:text-xs min-w-0 text-white placeholder:text-zinc-500 disabled:opacity-50"
                 />
                 <button
                   type="submit"

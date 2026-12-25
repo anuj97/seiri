@@ -67,20 +67,20 @@ export function DedupeModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div
         className="fixed inset-0 bg-black/70 backdrop-blur-xs"
         onClick={onClose}
       />
 
-      <div className="relative z-10 w-full max-w-xl rounded-2xl bg-[#141820] border border-white/10 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+      <div className="relative z-10 w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl bg-[#141820] border-t sm:border border-white/10 shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[85dvh] pb-[env(safe-area-inset-bottom)]">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-400/25 text-amber-300 flex items-center justify-center shrink-0">
               <Layers2 className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-white">
+              <h2 className="text-base font-semibold text-white truncate">
                 Deduplicate Local Playlist
               </h2>
               <p className="text-xs text-zinc-400 truncate">{playlistName}</p>
@@ -90,18 +90,18 @@ export function DedupeModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+            className="p-2 sm:p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-5 py-3 bg-[#0e1116] border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07]">
+        <div className="px-4 sm:px-5 py-3 bg-[#0e1116] border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
+          <div className="grid grid-cols-2 sm:flex gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07] w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setMode('exact-uri')}
-              className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`px-2.5 sm:px-3 py-1.5 sm:py-1 rounded-md text-xs font-medium cursor-pointer truncate ${
                 mode === 'exact-uri'
                   ? 'bg-white/12 text-white'
                   : 'text-zinc-400 hover:text-zinc-200'
@@ -112,7 +112,7 @@ export function DedupeModal({
             <button
               type="button"
               onClick={() => setMode('title-artist')}
-              className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`px-2.5 sm:px-3 py-1.5 sm:py-1 rounded-md text-xs font-medium cursor-pointer truncate ${
                 mode === 'title-artist'
                   ? 'bg-white/12 text-white'
                   : 'text-zinc-400 hover:text-zinc-200'
@@ -127,7 +127,7 @@ export function DedupeModal({
           </span>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-3">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
           {groups.length === 0 ? (
             <div className="py-10 text-center space-y-2">
               <CheckCircle2 className="w-9 h-9 text-[#1ed760] mx-auto" />
@@ -178,11 +178,11 @@ export function DedupeModal({
           )}
         </div>
 
-        <div className="px-5 py-4 border-t border-white/[0.08] bg-[#0e1116] flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-t border-white/[0.08] bg-[#0e1116] flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-[11px] text-zinc-500">
-            Updates local source of truth; push to Spotify / YouTube anytime.
+            Updates local source of truth; push to providers anytime.
           </p>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center justify-end gap-2 shrink-0">
             <button
               type="button"
               onClick={onClose}

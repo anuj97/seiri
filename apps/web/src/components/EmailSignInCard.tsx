@@ -125,7 +125,7 @@ export function EmailSignInCard({
           onChange={(e) => setEmail(e.target.value)}
           placeholder="you@example.com"
           disabled={isSubmitting}
-          className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#0b0d10] border border-white/15 focus:border-[#1ed760]/60 focus:outline-none text-sm text-white placeholder:text-zinc-500 disabled:opacity-60"
+          className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#0b0d10] border border-white/15 focus:border-[#1ed760]/60 focus:outline-none text-base sm:text-sm text-white placeholder:text-zinc-500 disabled:opacity-60"
         />
       </div>
 

@@ -27,6 +27,8 @@
     font-family: var(--font-sans);
     background-color: #0b0d10;
     color: #f3f5f7;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
 
   * {
@@ -61,7 +63,7 @@
 
 /* Tactile fine-grain landing backdrop (no grid lines or glowing orbs) */
 .seiri-landing-shell {
-  min-height: 100vh;
+  min-height: 100dvh;
   background-color: var(--seiri-bg);
   background-image:
     radial-gradient(ellipse 80% 50% at 50% -10%, hsl(141 32% 16% / 0.22), transparent 65%),

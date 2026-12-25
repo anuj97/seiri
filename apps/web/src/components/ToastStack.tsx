@@ -12,7 +12,7 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
+      className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 right-4 sm:left-auto sm:right-4 z-[60] flex flex-col gap-2 sm:max-w-sm sm:w-[calc(100vw-2rem)] pointer-events-none"
     >
       {toasts.map((toast) => {
         const icon =

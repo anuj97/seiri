@@ -110,20 +110,20 @@ export function LandingPage({
       </header>
 
       {/* Main Editorial Hero */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-5 sm:px-8 py-12 sm:py-16 lg:py-20 space-y-20">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-8 sm:py-16 lg:py-20 space-y-12 sm:space-y-20">
         <section
           aria-labelledby="landing-hero-heading"
-          className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-start"
+          className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start"
         >
           {/* Left: Headline + Passwordless Email Login */}
-          <div className="lg:col-span-6 space-y-7 seiri-fade-up">
-            <div className="space-y-4">
+          <div className="lg:col-span-6 space-y-6 sm:space-y-7 seiri-fade-up">
+            <div className="space-y-3.5 sm:space-y-4">
               <p className="text-[11px] font-mono uppercase tracking-[0.2em] text-zinc-500">
                 Canonical Playlist Studio
               </p>
               <h1
                 id="landing-hero-heading"
-                className="seiri-display-heading text-5xl sm:text-6xl text-[#f3f2ee] font-normal"
+                className="seiri-display-heading text-4xl sm:text-6xl text-[#f3f2ee] font-normal"
               >
                 One quiet home for every playlist you keep.
               </h1>
@@ -168,7 +168,7 @@ export function LandingPage({
               className="seiri-specimen-sheet rounded-2xl overflow-hidden"
             >
               {/* Specimen Header */}
-              <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between gap-3">
+              <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.07] flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-[10px] font-mono uppercase tracking-[0.18em] text-zinc-500">
                     Specimen · Side A
@@ -188,7 +188,7 @@ export function LandingPage({
                 {SPECIMEN_TRACKS.map((track) => (
                   <div
                     key={track.index}
-                    className="px-5 py-3 flex items-center gap-3.5 hover:bg-white/[0.025] transition-colors"
+                    className="px-4 sm:px-5 py-3 flex items-center gap-2.5 sm:gap-3.5 hover:bg-white/[0.025] transition-colors"
                   >
                     <span className="font-mono text-[11px] text-zinc-500 tabular-nums w-5 shrink-0">
                       {track.index}
@@ -219,7 +219,7 @@ export function LandingPage({
               </div>
 
               {/* Specimen Footer */}
-              <figcaption className="px-5 py-3 border-t border-white/[0.07] bg-black/25 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+              <figcaption className="px-4 sm:px-5 py-3 border-t border-white/[0.07] bg-black/25 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
                 <span className="font-mono truncate text-zinc-300">
                   seiristudio.cloud.run/p/tokyo-midnight
                 </span>
@@ -236,7 +236,7 @@ export function LandingPage({
         <section
           id="how-it-works"
           aria-label="How Seiri works"
-          className="border-t border-white/[0.08] pt-12 grid grid-cols-1 md:grid-cols-3 gap-10"
+          className="border-t border-white/[0.08] pt-10 sm:pt-12 grid grid-cols-1 md:grid-cols-3 gap-8 sm:gap-10"
         >
           <article className="space-y-2.5">
             <p className="font-mono text-[11px] text-zinc-500 tracking-wider">
@@ -283,7 +283,7 @@ export function LandingPage({
       </main>
 
       {/* Minimal Footer */}
-      <footer className="w-full max-w-6xl mx-auto px-5 sm:px-8 py-6 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+      <footer className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
         <span>Seiri · Playlist Studio</span>
         <span>Passwordless email sign-in · Private by default</span>
       </footer>

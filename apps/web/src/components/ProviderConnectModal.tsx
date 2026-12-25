@@ -52,22 +52,22 @@ export function ProviderConnectModal({
   const ytConfigured = Boolean(youtubeAuth?.configured);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div
         className="fixed inset-0 bg-black/75 backdrop-blur-xs"
         onClick={onClose}
       />
-      <div className="relative z-10 w-full max-w-lg rounded-2xl bg-[#141820] border border-white/10 shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center">
+      <div className="relative z-10 w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl bg-[#141820] border-t sm:border border-white/10 shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
               <YouTubeIcon className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-base font-semibold text-white">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-white truncate">
                 Connect YouTube (Official Data API v3)
               </h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
+              <p className="text-xs text-zinc-400 mt-0.5 truncate">
                 Syncs YouTube &amp; YouTube Music playlists via{' '}
                 <code className="font-mono text-zinc-300">
                   @googleapis/youtube
@@ -79,17 +79,17 @@ export function ProviderConnectModal({
             type="button"
             onClick={onClose}
             aria-label="Close YouTube connect modal"
-            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-4 overflow-y-auto">
           {!ytConfigured ? (
             <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-2.5 text-xs text-amber-100">
               <p className="font-semibold flex items-center gap-1.5 text-amber-200">
-                <AlertTriangle className="w-4 h-4 text-amber-400" />
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                 Add Google OAuth credentials to apps/api/.env
               </p>
               <ol className="list-decimal pl-4 space-y-1.5 text-amber-100/90 leading-relaxed">
@@ -139,13 +139,13 @@ export function ProviderConnectModal({
               Authorized Redirect URI for Google Cloud Console
             </p>
             <div className="flex items-center gap-2">
-              <div className="flex-1 px-3 py-2 rounded-xl bg-[#0b0d10] border border-white/10 font-mono text-xs text-zinc-200 truncate select-all">
+              <div className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#0b0d10] border border-white/10 font-mono text-xs text-zinc-200 truncate select-all">
                 {ytRedirectUri}
               </div>
               <button
                 type="button"
                 onClick={() => void copyText(ytRedirectUri)}
-                className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
+                className="shrink-0 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
               >
                 {copiedUri ? (
                   <>
@@ -160,7 +160,7 @@ export function ProviderConnectModal({
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-1">
             {!ytConfigured ? (
               <button
                 type="button"
@@ -174,7 +174,7 @@ export function ProviderConnectModal({
                 Scope: <code className="font-mono">youtube</code>
               </span>
             )}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={onClose}

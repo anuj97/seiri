@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatAddedDate, formatDuration } from '../lib/playlistUtils';
+import { useMediaQuery } from '../lib/useMediaQuery';
 import type {
   CanonicalTrack,
   HydratedLocalPlaylist,
@@ -111,6 +112,7 @@ export function TrackTable({
   onOpenAddTracks,
   onInspectTrackBindings,
 }: TrackTableProps) {
+  const isMobile = useMediaQuery('(max-width: 767px)');
   const [filterQuery, setFilterQuery] = useState('');
   const [sortField, setSortField] = useState<SortField>('position');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
@@ -256,18 +258,18 @@ export function TrackTable({
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
+    <div className="flex-1 flex flex-col lg:min-h-0">
       {/* Toolbar */}
-      <div className="px-6 py-2.5 border-b border-white/[0.06] bg-[#0d1015] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[220px]">
-          <div className="relative flex-1 max-w-xs">
+      <div className="px-4 sm:px-6 py-2.5 border-b border-white/[0.06] bg-[#0d1015] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-2.5 flex-1 min-w-0 sm:min-w-[220px]">
+          <div className="relative w-full sm:flex-1 sm:max-w-xs">
             <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
               placeholder="Filter tracks, artists, albums…"
-              className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[#0b0d10] border border-white/[0.08] focus:border-[#1ed760]/60 focus:outline-none text-xs text-zinc-100 placeholder:text-zinc-500"
+              className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[#0b0d10] border border-white/[0.08] focus:border-[#1ed760]/60 focus:outline-none text-base sm:text-xs text-zinc-100 placeholder:text-zinc-500"
             />
             {filterQuery && (
               <button
@@ -281,40 +283,66 @@ export function TrackTable({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <label htmlFor="track-sort" className="text-[11px] text-zinc-500">
-              Sort:
-            </label>
-            <select
-              id="track-sort"
-              value={sortField}
-              onChange={(e) => {
-                setSortField(e.target.value as SortField);
-                setSortDirection('asc');
-              }}
-              className="px-2.5 py-1.5 rounded-lg bg-[#0b0d10] border border-white/[0.08] text-xs text-zinc-200 focus:outline-none focus:border-[#1ed760]/60 cursor-pointer"
-            >
-              {SORT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+          <div className="flex items-center justify-between sm:justify-start gap-2">
+            {isMobile && visibleItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  allVisibleSelected
+                    ? onClearSelection()
+                    : onSelectAllVisible(visibleIds)
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0b0d10] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer"
+              >
+                <span
+                  className={`w-3.5 h-3.5 rounded border flex items-center justify-center ${
+                    allVisibleSelected
+                      ? 'bg-[#1ed760] border-[#1ed760] text-zinc-950'
+                      : 'border-zinc-600'
+                  }`}
+                >
+                  {allVisibleSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                </span>
+                <span>{allVisibleSelected ? 'Deselect all' : 'Select all'}</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() =>
-                setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'))
-              }
-              title="Toggle sort direction"
-              className="p-1.5 rounded-lg bg-[#0b0d10] hover:bg-white/[0.08] border border-white/[0.08] text-zinc-300 transition-colors cursor-pointer"
-            >
-              {sortDirection === 'asc' ? (
-                <ArrowUp className="w-3.5 h-3.5" />
-              ) : (
-                <ArrowDown className="w-3.5 h-3.5" />
-              )}
-            </button>
+            <div className="flex items-center gap-1.5 ml-auto sm:ml-0">
+              <label htmlFor="track-sort" className="text-[11px] text-zinc-500">
+                Sort:
+              </label>
+              <select
+                id="track-sort"
+                value={sortField}
+                onChange={(e) => {
+                  setSortField(e.target.value as SortField);
+                  setSortDirection('asc');
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-[#0b0d10] border border-white/[0.08] text-base sm:text-xs text-zinc-200 focus:outline-none focus:border-[#1ed760]/60 cursor-pointer"
+              >
+                {SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'))
+                }
+                title="Toggle sort direction"
+                aria-label="Toggle sort direction"
+                className="p-2 sm:p-1.5 rounded-lg bg-[#0b0d10] hover:bg-white/[0.08] border border-white/[0.08] text-zinc-300 transition-colors cursor-pointer"
+              >
+                {sortDirection === 'asc' ? (
+                  <ArrowUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ArrowDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -359,7 +387,7 @@ export function TrackTable({
 
       {/* Bulk Selection Bar */}
       {selectedEntryIds.size > 0 && (
-        <div className="px-6 py-2.5 bg-[#1ed760]/10 border-b border-[#1ed760]/25 flex flex-wrap items-center justify-between gap-2">
+        <div className="px-4 sm:px-6 py-2.5 bg-[#1ed760]/10 border-b border-[#1ed760]/25 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 text-xs">
             <span className="font-semibold text-[#1ed760] tabular-nums">
               {selectedEntryIds.size}{' '}
@@ -374,7 +402,7 @@ export function TrackTable({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onOpenTransferModal}
@@ -382,7 +410,8 @@ export function TrackTable({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white cursor-pointer"
             >
               <FolderInput className="w-3.5 h-3.5" />
-              Copy / Move to Playlist…
+              <span className="hidden sm:inline">Copy / Move to Playlist…</span>
+              <span className="sm:hidden">Copy / Move</span>
             </button>
 
             <button
@@ -392,17 +421,181 @@ export function TrackTable({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-xs font-medium text-rose-200 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Remove Selected
+              <span className="hidden sm:inline">Remove Selected</span>
+              <span className="sm:hidden">Remove</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Table */}
-      <div className="flex-1 overflow-auto">
+      {/* Track List (Mobile Cards vs Desktop Table) */}
+      <div className="lg:flex-1 lg:overflow-auto pb-[max(1rem,env(safe-area-inset-bottom))] lg:pb-0">
         {visibleItems.length === 0 ? (
           <div className="py-16 text-center text-xs text-zinc-400">
             No tracks match <span className="text-white">“{filterQuery}”</span>.
+          </div>
+        ) : isMobile ? (
+          <div className="divide-y divide-white/[0.06]">
+            {visibleItems.map((entry) => {
+              const { track } = entry;
+              const isSelected = selectedEntryIds.has(entry.entryId);
+              return (
+                <div
+                  key={entry.entryId}
+                  className={`px-4 py-3 space-y-2 transition-colors ${
+                    isSelected ? 'bg-[#1ed760]/[0.08]' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      aria-label={`Select ${track.title}`}
+                      onClick={(e) => handleRowCheckboxClick(e, entry.entryId)}
+                      className="p-1 -ml-1 flex items-center justify-center cursor-pointer shrink-0"
+                    >
+                      <span
+                        className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
+                          isSelected
+                            ? 'bg-[#1ed760] border-[#1ed760] text-zinc-950'
+                            : 'border-zinc-600'
+                        }`}
+                      >
+                        {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                      </span>
+                    </button>
+
+                    {track.artworkUrl ? (
+                      <img
+                        src={track.artworkUrl}
+                        alt=""
+                        loading="lazy"
+                        className="w-10 h-10 rounded-md object-cover bg-zinc-900 shrink-0 ring-1 ring-white/10"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-md bg-zinc-800/90 flex items-center justify-center text-zinc-500 shrink-0">
+                        <Music2 className="w-4 h-4" />
+                      </div>
+                    )}
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[10px] text-zinc-500 tabular-nums shrink-0">
+                          {entry.position + 1}
+                        </span>
+                        <span className="text-[13px] font-medium text-zinc-100 truncate">
+                          {track.title}
+                        </span>
+                        {track.explicit && (
+                          <span className="px-1 rounded text-[9px] font-bold bg-zinc-700/80 text-zinc-300 shrink-0">
+                            E
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-zinc-400 truncate mt-0.5">
+                        {track.artists.join(', ') || 'Unknown Artist'}
+                        {track.album ? ` · ${track.album}` : ''}
+                      </p>
+                    </div>
+
+                    <span className="font-mono text-[11px] text-zinc-500 tabular-nums shrink-0">
+                      {formatDuration(track.durationMs)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pl-7">
+                    <button
+                      type="button"
+                      onClick={() => onInspectTrackBindings(track)}
+                      title="Inspect or pin Spotify, YouTube, TIDAL & Apple Music track bindings"
+                      className="inline-flex items-center gap-1 py-1 cursor-pointer"
+                    >
+                      <span
+                        className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                          track.spotify
+                            ? 'bg-[#1ed760]/15 border-[#1ed760]/30 text-[#1ed760]'
+                            : 'bg-white/[0.03] border-white/[0.08] text-zinc-500'
+                        }`}
+                      >
+                        SP
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                          track.youtube
+                            ? 'bg-rose-500/15 border-rose-400/35 text-rose-300'
+                            : 'bg-white/[0.03] border-white/[0.08] text-zinc-500'
+                        }`}
+                      >
+                        YT
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                          track.tidal
+                            ? 'bg-cyan-500/15 border-cyan-400/35 text-cyan-300'
+                            : 'bg-white/[0.03] border-white/[0.08] text-zinc-500'
+                        }`}
+                      >
+                        TD
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                          track.appleMusic
+                            ? 'bg-[#fa233b]/15 border-[#fa233b]/35 text-[#ff5c70]'
+                            : 'bg-white/[0.03] border-white/[0.08] text-zinc-500'
+                        }`}
+                      >
+                        AM
+                      </span>
+                    </button>
+
+                    <div className="inline-flex items-center gap-1">
+                      {canDragReorder && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={entry.position === 0}
+                            onClick={() =>
+                              onReorderEntry(entry.position, entry.position - 1)
+                            }
+                            aria-label={`Move ${track.title} up`}
+                            className="p-2 rounded-lg bg-white/[0.04] hover:bg-white/10 text-zinc-300 disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={entry.position === items.length - 1}
+                            onClick={() =>
+                              onReorderEntry(entry.position, entry.position + 1)
+                            }
+                            aria-label={`Move ${track.title} down`}
+                            className="p-2 rounded-lg bg-white/[0.04] hover:bg-white/10 text-zinc-300 disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onInspectTrackBindings(track)}
+                        aria-label={`Edit links for ${track.title}`}
+                        className="p-2 rounded-lg bg-white/[0.04] hover:bg-white/10 text-zinc-300 cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isMutating}
+                        onClick={() => onRemoveEntries([entry.entryId])}
+                        aria-label={`Remove ${track.title}`}
+                        className="p-2 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 text-zinc-300 hover:text-rose-300 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ) : (
           <table className="w-full border-collapse text-left">
