@@ -85,7 +85,7 @@ import type {
   YouTubePlaylistSummary,
 } from './types/playlist';
 import { TopBar, type AccountUserSummary } from './components/TopBar';
-import { EmailSignInCard } from './components/EmailSignInCard';
+import { LandingPage } from './components/LandingPage';
 import { PublicPlaylistView } from './components/PublicPlaylistView';
 import { PlaylistSidebar } from './components/PlaylistSidebar';
 import { PlaylistHeader } from './components/PlaylistHeader';
@@ -1637,6 +1637,42 @@ export function App() {
     );
   }
 
+  if (!serverAuthConfig) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#0b0d10] text-[#f3f5f7] p-8">
+        <div className="w-11 h-11 rounded-xl bg-[#1ed760]/12 border border-white/10 flex items-center justify-center text-[#1ed760] mb-3">
+          <Disc3 className="w-5 h-5 animate-spin" />
+        </div>
+        <p className="text-xs text-zinc-500">Loading Seiri…</p>
+      </div>
+    );
+  }
+
+  if (authRequired && (!authReady || !firebaseUser)) {
+    return (
+      <>
+        <LandingPage
+          emailInputRef={emailInputRef}
+          isAuthLoading={!authReady}
+          isSubmitting={isSigningIn}
+          sentToEmail={emailLinkSentTo}
+          needsEmailConfirmation={needsEmailConfirmation}
+          errorMessage={authBannerError}
+          onSendEmailLink={handleSendEmailLink}
+          onConfirmEmailLink={handleConfirmEmailLink}
+          onResetEmailState={() => {
+            clearPendingSignInEmail();
+            setEmailLinkSentTo(null);
+            setNeedsEmailConfirmation(false);
+            setAuthBannerError(null);
+          }}
+          onFocusSignIn={focusEmailSignIn}
+        />
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
   return (
     <div className="h-screen flex flex-col bg-[#0b0d10] text-[#f3f5f7] overflow-hidden">
       <TopBar
@@ -1734,7 +1770,7 @@ export function App() {
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
               <div className="max-w-lg w-full space-y-5">
                 <div className="w-14 h-14 rounded-2xl bg-[#1ed760]/12 border border-[#1ed760]/30 flex items-center justify-center text-[#1ed760] mx-auto">
-                  {isLoadingLibrary || (authRequired && !authReady) ? (
+                  {isLoadingLibrary ? (
                     <Disc3 className="w-7 h-7 animate-spin" />
                   ) : storageMode === 'firestore' ? (
                     <Cloud className="w-7 h-7" />
@@ -1745,27 +1781,25 @@ export function App() {
 
                 <div>
                   <h2 className="text-xl font-semibold text-white">
-                    {isLoadingLibrary || (authRequired && !authReady)
+                    {isLoadingLibrary
                       ? storageMode === 'firestore'
                         ? 'Loading your cloud library…'
                         : 'Loading your local library…'
-                      : authRequired && !firebaseUser
-                        ? 'Sign in to Seiri'
-                        : storageMode === 'firestore'
-                          ? 'Cloud Playlist Studio'
-                          : 'Local-First Playlist Studio'}
+                      : storageMode === 'firestore'
+                        ? 'Cloud Playlist Studio'
+                        : 'Local-First Playlist Studio'}
                   </h2>
                   <p className="text-xs text-zinc-400 mt-2 leading-relaxed">
                     {storageMode === 'firestore' ? (
                       <>
-                        Your canonical playlists are isolated per account and
-                        persisted in{' '}
+                        Your canonical playlists are saved to your Seiri account
+                        in{' '}
                         <code className="font-mono text-zinc-300">
                           Cloud Firestore
                         </code>
-                        . Sign in with a one-time email login link to create
-                        playlists, import from Spotify, YouTube Music, or TIDAL,
-                        and sync whenever you choose.
+                        . Create a new playlist, keep it private or share via
+                        public link, and sync with Spotify, YouTube Music, or
+                        TIDAL anytime.
                       </>
                     ) : (
                       <>
@@ -1774,33 +1808,14 @@ export function App() {
                           apps/api/.data/
                         </code>
                         . Import from Spotify, YouTube Music, or TIDAL, edit
-                        locally, and push or pull with official SDKs whenever
-                        you choose.
+                        locally, and push or pull whenever you choose.
                       </>
                     )}
                   </p>
                 </div>
 
-                {!isLoadingLibrary &&
-                  (!authRequired || authReady) &&
-                  (authRequired && !firebaseUser ? (
-                    <EmailSignInCard
-                      inputRef={emailInputRef}
-                      isSubmitting={isSigningIn}
-                      sentToEmail={emailLinkSentTo}
-                      needsEmailConfirmation={needsEmailConfirmation}
-                      errorMessage={authBannerError}
-                      onSendLink={handleSendEmailLink}
-                      onConfirmEmailLink={handleConfirmEmailLink}
-                      onResetSentState={() => {
-                        clearPendingSignInEmail();
-                        setEmailLinkSentTo(null);
-                        setNeedsEmailConfirmation(false);
-                        setAuthBannerError(null);
-                      }}
-                    />
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2">
+                {!isLoadingLibrary && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2">
                       <button
                         type="button"
                         onClick={() =>
@@ -1847,7 +1862,7 @@ export function App() {
                         Import from TIDAL
                       </button>
                     </div>
-                  ))}
+                )}
               </div>
             </div>
           )}
