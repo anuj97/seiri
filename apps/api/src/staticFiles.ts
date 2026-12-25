@@ -24,6 +24,8 @@ export function resolveStaticDir(explicitDir?: string | null): string | null {
   const candidates = [
     explicitDir,
     process.env.STATIC_DIR?.trim(),
+    path.resolve(import.meta.dirname, '..', 'public'),
+    path.resolve(process.cwd(), 'public'),
     path.resolve(import.meta.dirname, '..', '..', 'web', 'dist'),
     path.resolve(process.cwd(), 'apps', 'web', 'dist'),
   ].filter((v): v is string => Boolean(v));
