@@ -1,0 +1,43 @@
+# Version control & local tooling
+.git/
+.github/
+.agents/
+.vscode/
+.idea/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Environment & local secrets / certs / data
+.env
+.env.*
+apps/api/.env
+apps/api/.env.*
+apps/web/.env
+apps/web/.env.*
+apps/api/.data/
+apps/web/.certs/
+
+# Source files, tests & dev-only frontend node_modules not needed at runtime
+apps/api/src/
+apps/api/tsconfig*.json
+apps/api/vitest.config.*
+apps/web/src/
+apps/web/public/
+apps/web/node_modules/
+apps/web/tsconfig*.json
+apps/web/vite.config.*
+apps/web/eslint.config.*
+packages/shared/src/
+packages/shared/node_modules/
+packages/shared/tsconfig*.json
+
+# Build artifacts not needed at runtime
+**/*.map
+**/*.d.ts
+**/*.tsbuildinfo
+coverage/
+*.md
+firestore.rules
+firebase-blueprint.json
+.firebaserc

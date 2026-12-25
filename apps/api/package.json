@@ -1,0 +1,26 @@
+{
+  "name": "@seiri/api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal TypeScript backend service for Seiri",
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch src/index.ts",
+    "start": "node --env-file-if-exists=.env dist/index.js",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@googleapis/youtube": "^42.0.0",
+    "@seiri/shared": "workspace:*",
+    "firebase-admin": "^14.7.0",
+    "google-auth-library": "^11.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

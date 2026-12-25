@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyDiyVda7duHW_RsV0t-fFYh8L9S97376fE",
+  "appId": "1:53113662781:web:37b3b24f01f35d46bce954",
+  "authDomain": "brave-nimbus-8tpdm.firebaseapp.com",
+  "messagingSenderId": "53113662781",
+  "projectId": "brave-nimbus-8tpdm",
+  "projectNumber": "53113662781",
+  "storageBucket": "brave-nimbus-8tpdm.firebasestorage.app",
+  "version": "2",
+  "firestoreDatabaseId": "seiri-db"
+}
