@@ -10,7 +10,9 @@ import {
 } from 'lucide-react';
 import { YouTubeIcon } from './YouTubeIcon';
 import { TidalIcon } from './TidalIcon';
+import { AppleMusicIcon } from './AppleMusicIcon';
 import type {
+  AppleMusicUserProfile,
   QuotaStatus,
   TidalUserProfile,
   UserProfile,
@@ -34,6 +36,7 @@ interface TopBarProps {
   spotifyUser: UserProfile | null;
   youtubeAuth: YouTubeAuthStatus | null;
   tidalUser: TidalUserProfile | null;
+  appleMusicUser?: AppleMusicUserProfile | null;
   quotaStatus: QuotaStatus | null;
   isRefreshing: boolean;
   onRefresh: () => void;
@@ -43,6 +46,8 @@ interface TopBarProps {
   onDisconnectYouTube: () => void;
   onOpenConnectTidal: () => void;
   onDisconnectTidal: () => void;
+  onOpenConnectAppleMusic?: () => void;
+  onDisconnectAppleMusic?: () => void;
   onToggleMobileSidebar: () => void;
 }
 
@@ -56,6 +61,7 @@ export function TopBar({
   spotifyUser,
   youtubeAuth,
   tidalUser,
+  appleMusicUser = null,
   quotaStatus,
   isRefreshing,
   onRefresh,
@@ -65,6 +71,8 @@ export function TopBar({
   onDisconnectYouTube,
   onOpenConnectTidal,
   onDisconnectTidal,
+  onOpenConnectAppleMusic,
+  onDisconnectAppleMusic,
   onToggleMobileSidebar,
 }: TopBarProps) {
   return (
@@ -268,6 +276,41 @@ export function TopBar({
             Connect TIDAL
           </button>
         )}
+
+        {/* Apple Music Connection Pill */}
+        {appleMusicUser ? (
+          <div
+            title={`Apple Music connected via MusicKit (${appleMusicUser.storefront.toUpperCase()})`}
+            className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-[#fa233b]/12 border border-[#fa233b]/35 text-xs"
+          >
+            <AppleMusicIcon className="w-3.5 h-3.5 text-[#ff4d62] shrink-0" />
+            <span className="text-rose-200 font-medium hidden md:inline">
+              Apple Music
+            </span>
+            <span className="hidden lg:inline font-mono text-[10px] px-1.5 py-0.5 rounded-full bg-black/30 text-zinc-300 uppercase">
+              {appleMusicUser.storefront}
+            </span>
+            {onDisconnectAppleMusic && (
+              <button
+                type="button"
+                onClick={onDisconnectAppleMusic}
+                title="Disconnect Apple Music"
+                className="p-1 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        ) : onOpenConnectAppleMusic ? (
+          <button
+            type="button"
+            onClick={onOpenConnectAppleMusic}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#fa233b]/12 hover:bg-[#fa233b]/22 border border-[#fa233b]/35 text-xs font-semibold text-[#ff5c70] transition-colors cursor-pointer"
+          >
+            <AppleMusicIcon className="w-3.5 h-3.5" />
+            Connect Apple Music
+          </button>
+        ) : null}
 
         <button
           type="button"

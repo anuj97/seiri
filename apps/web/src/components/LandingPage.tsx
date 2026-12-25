@@ -22,7 +22,7 @@ const SPECIMEN_TRACKS = [
     artist: 'Mariya Takeuchi',
     album: 'Variety',
     duration: '4:53',
-    services: ['SP', 'YT', 'TD'],
+    services: ['SP', 'YT', 'TD', 'AM'],
   },
   {
     index: '02',
@@ -30,7 +30,7 @@ const SPECIMEN_TRACKS = [
     artist: 'Tomoko Aran',
     album: 'Fuyu-Kukan',
     duration: '5:47',
-    services: ['SP', 'YT', 'TD'],
+    services: ['SP', 'YT', 'TD', 'AM'],
   },
   {
     index: '03',
@@ -38,7 +38,7 @@ const SPECIMEN_TRACKS = [
     artist: 'Miki Matsubara',
     album: 'Pocket Park',
     duration: '5:12',
-    services: ['SP', 'YT', 'TD'],
+    services: ['SP', 'YT', 'TD', 'AM'],
   },
   {
     index: '04',
@@ -46,7 +46,7 @@ const SPECIMEN_TRACKS = [
     artist: 'Tatsuro Yamashita',
     album: 'For You',
     duration: '4:13',
-    services: ['SP', 'YT'],
+    services: ['SP', 'YT', 'AM'],
   },
   {
     index: '05',
@@ -54,7 +54,7 @@ const SPECIMEN_TRACKS = [
     artist: 'Junko Yagami',
     album: 'Full Moon',
     duration: '4:17',
-    services: ['SP', 'YT', 'TD'],
+    services: ['SP', 'YT', 'TD', 'AM'],
   },
 ];
 
@@ -130,8 +130,8 @@ export function LandingPage({
               <p className="text-sm sm:text-[15px] text-zinc-400 leading-relaxed max-w-lg">
                 Curate, reorder, and deduplicate your tracklists once in Seiri.
                 Keep them private to your account, share public collections with
-                a clean link, and sync with Spotify, YouTube Music, or TIDAL on
-                your terms.
+                a clean link, and sync with Spotify, YouTube Music, TIDAL, or
+                Apple Music on your terms.
               </p>
             </div>
 
@@ -275,8 +275,8 @@ export function LandingPage({
             </h2>
             <p className="text-xs sm:text-[13px] text-zinc-400 leading-relaxed">
               Preserve ISRCs and per-track links across Spotify, YouTube Music,
-              and TIDAL so moving or mirroring a playlist never starts from
-              scratch.
+              TIDAL, and Apple Music so moving or mirroring a playlist never
+              starts from scratch.
             </p>
           </article>
         </section>

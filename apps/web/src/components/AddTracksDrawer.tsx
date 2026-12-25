@@ -10,7 +10,9 @@ import {
 } from 'lucide-react';
 import { formatDuration } from '../lib/playlistUtils';
 import { TidalIcon } from './TidalIcon';
+import { AppleMusicIcon } from './AppleMusicIcon';
 import type { HydratedTidalTrack } from '../lib/tidalJsonApi';
+import type { HydratedAppleMusicTrack } from '../lib/appleMusicService';
 import type {
   CanonicalTrackInput,
   SearchTrackResult,
@@ -22,11 +24,15 @@ interface AddTracksDrawerProps {
   playlistName: string;
   spotifyConnected: boolean;
   tidalConnected: boolean;
+  appleMusicConnected?: boolean;
+  appleMusicStorefront?: string;
   onClose: () => void;
   onConnectSpotify: () => void;
   onConnectTidal: () => void;
+  onConnectAppleMusic?: () => void;
   onSearchSpotify?: (query: string, offset?: number) => Promise<SearchTracksPage>;
   onSearchTidal?: (query: string) => Promise<HydratedTidalTrack[]>;
+  onSearchAppleMusic?: (query: string) => Promise<HydratedAppleMusicTrack[]>;
   onAddTracks: (tracks: CanonicalTrackInput[], position?: number) => Promise<void>;
 }
 
@@ -35,15 +41,25 @@ export function AddTracksDrawer({
   playlistName,
   spotifyConnected,
   tidalConnected,
+  appleMusicConnected = false,
+  appleMusicStorefront = 'us',
   onClose,
   onConnectSpotify,
   onConnectTidal,
+  onConnectAppleMusic,
   onSearchSpotify,
   onSearchTidal,
+  onSearchAppleMusic,
   onAddTracks,
 }: AddTracksDrawerProps) {
-  const [tab, setTab] = useState<'spotify' | 'tidal' | 'manual'>(
-    spotifyConnected ? 'spotify' : tidalConnected ? 'tidal' : 'manual',
+  const [tab, setTab] = useState<'spotify' | 'tidal' | 'apple-music' | 'manual'>(
+    spotifyConnected
+      ? 'spotify'
+      : tidalConnected
+        ? 'tidal'
+        : appleMusicConnected
+          ? 'apple-music'
+          : 'manual',
   );
   const [insertAtTop, setInsertAtTop] = useState(false);
 
@@ -65,6 +81,14 @@ export function AddTracksDrawer({
   const [addingTidalId, setAddingTidalId] = useState<string | null>(null);
   const [addedTidalIds, setAddedTidalIds] = useState<Set<string>>(new Set());
 
+  // Apple Music search state
+  const [amQuery, setAmQuery] = useState('');
+  const [amResults, setAmResults] = useState<HydratedAppleMusicTrack[]>([]);
+  const [isSearchingAm, setIsSearchingAm] = useState(false);
+  const [amSearchError, setAmSearchError] = useState<string | null>(null);
+  const [addingAmId, setAddingAmId] = useState<string | null>(null);
+  const [addedAmIds, setAddedAmIds] = useState<Set<string>>(new Set());
+
   // Manual entry state (works 100% offline against local source of truth!)
   const [manualTitle, setManualTitle] = useState('');
   const [manualArtist, setManualArtist] = useState('');
@@ -74,14 +98,22 @@ export function AddTracksDrawer({
   useEffect(() => {
     if (open) {
       setTab(
-        spotifyConnected ? 'spotify' : tidalConnected ? 'tidal' : 'manual',
+        spotifyConnected
+          ? 'spotify'
+          : tidalConnected
+            ? 'tidal'
+            : appleMusicConnected
+              ? 'apple-music'
+              : 'manual',
       );
       setAddedUris(new Set());
       setAddedTidalIds(new Set());
+      setAddedAmIds(new Set());
       setSearchError(null);
       setTidalSearchError(null);
+      setAmSearchError(null);
     }
-  }, [open, spotifyConnected, tidalConnected]);
+  }, [open, spotifyConnected, tidalConnected, appleMusicConnected]);
 
   useEffect(() => {
     if (!open || tab !== 'spotify' || !onSearchSpotify) return;
@@ -156,6 +188,41 @@ export function AddTracksDrawer({
       clearTimeout(timer);
     };
   }, [open, tab, tidalQuery, onSearchTidal]);
+
+  useEffect(() => {
+    if (!open || tab !== 'apple-music' || !onSearchAppleMusic) return;
+    const trimmed = amQuery.trim();
+    if (!trimmed) {
+      setAmResults([]);
+      setAmSearchError(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setIsSearchingAm(true);
+      setAmSearchError(null);
+      try {
+        const items = await onSearchAppleMusic(trimmed);
+        if (!cancelled) {
+          setAmResults(items);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAmSearchError(
+            err instanceof Error ? err.message : 'Apple Music search failed.',
+          );
+        }
+      } finally {
+        if (!cancelled) setIsSearchingAm(false);
+      }
+    }, 320);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, tab, amQuery, onSearchAppleMusic]);
 
   if (!open) return null;
 
@@ -242,6 +309,44 @@ export function AddTracksDrawer({
     }
   };
 
+  const handleAddAppleMusicResult = async (track: HydratedAppleMusicTrack) => {
+    setAddingAmId(track.catalogId);
+    try {
+      await onAddTracks(
+        [
+          {
+            title: track.title,
+            artists: track.artists,
+            album: track.album,
+            durationMs: track.durationMs,
+            artworkUrl: track.artworkUrl,
+            explicit: track.explicit,
+            isrc: track.isrc,
+            releaseDate: track.releaseDate,
+            appleMusic: {
+              catalogId: track.catalogId,
+              libraryId: null,
+              storefront: appleMusicStorefront,
+              title: track.title,
+              artists: track.artists,
+              album: track.album,
+              durationMs: track.durationMs,
+              isrc: track.isrc,
+              artworkUrl: track.artworkUrl,
+              externalUrl: track.externalUrl,
+              matchedBy: 'native',
+              confidence: 1,
+            },
+          },
+        ],
+        insertAtTop ? 0 : undefined,
+      );
+      setAddedAmIds((prev) => new Set(prev).add(track.catalogId));
+    } finally {
+      setAddingAmId(null);
+    }
+  };
+
   const handleAddManual = async (event: FormEvent) => {
     event.preventDefault();
     if (!manualTitle.trim() || !manualArtist.trim() || isAddingManual) return;
@@ -296,7 +401,7 @@ export function AddTracksDrawer({
         </div>
 
         <div className="px-5 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-3 bg-[#0e1116]">
-          <div className="flex gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07]">
+          <div className="flex flex-wrap gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.07]">
             <button
               type="button"
               onClick={() => setTab('spotify')}
@@ -320,6 +425,18 @@ export function AddTracksDrawer({
             >
               <TidalIcon className="w-3.5 h-3.5 text-cyan-300" />
               TIDAL
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('apple-music')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                tab === 'apple-music'
+                  ? 'bg-white/12 text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <AppleMusicIcon className="w-3.5 h-3.5 text-[#ff4d62]" />
+              Apple Music
             </button>
             <button
               type="button"
@@ -355,7 +472,7 @@ export function AddTracksDrawer({
               </p>
               <p className="text-xs text-zinc-400 max-w-xs">
                 Or switch to “Manual” to add songs locally right now and resolve
-                them when pushing to Spotify, YouTube Music, or TIDAL.
+                them when pushing to Spotify, YouTube Music, TIDAL, or Apple Music.
               </p>
               <button
                 type="button"
@@ -495,7 +612,7 @@ export function AddTracksDrawer({
               </p>
               <p className="text-xs text-zinc-400 max-w-xs">
                 Tracks added from TIDAL automatically preserve ISRCs for exact
-                cross-platform sync to Spotify &amp; YouTube Music.
+                cross-platform sync to Spotify, YouTube Music &amp; Apple Music.
               </p>
               <button
                 type="button"
@@ -615,12 +732,143 @@ export function AddTracksDrawer({
               </div>
             </div>
           )
+        ) : tab === 'apple-music' ? (
+          !appleMusicConnected ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+              <AppleMusicIcon className="w-8 h-8 text-[#ff4d62]" />
+              <p className="text-sm font-semibold text-white">
+                Connect Apple Music to search the catalog
+              </p>
+              <p className="text-xs text-zinc-400 max-w-xs">
+                Tracks added from Apple Music preserve ISRCs for exact
+                cross-platform sync to Spotify, YouTube Music &amp; TIDAL.
+              </p>
+              {onConnectAppleMusic && (
+                <button
+                  type="button"
+                  onClick={onConnectAppleMusic}
+                  className="px-4 py-2 rounded-xl bg-[#fa233b] hover:bg-[#ff3b52] text-white font-semibold text-xs cursor-pointer"
+                >
+                  Connect Apple Music
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 flex flex-col min-h-0">
+              <div className="p-4 border-b border-white/[0.06]">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={amQuery}
+                    onChange={(e) => setAmQuery(e.target.value)}
+                    placeholder="Search Apple Music songs, artists, or albums…"
+                    className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-[#0b0d10] border border-white/10 focus:border-[#fa233b]/70 focus:outline-none text-sm text-white placeholder:text-zinc-500"
+                  />
+                  {amQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setAmQuery('')}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-3 space-y-1">
+                {amSearchError && (
+                  <div className="m-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200">
+                    {amSearchError}
+                  </div>
+                )}
+
+                {!amQuery.trim() && (
+                  <div className="py-16 text-center text-xs text-zinc-500">
+                    Type a track title or artist name to search Apple Music.
+                  </div>
+                )}
+
+                {amResults.map((track) => {
+                  const isAdded = addedAmIds.has(track.catalogId);
+                  const isAdding = addingAmId === track.catalogId;
+
+                  return (
+                    <div
+                      key={track.catalogId}
+                      className="flex items-center gap-3 p-2.5 rounded-xl hover:bg-white/[0.04] transition-colors"
+                    >
+                      {track.artworkUrl ? (
+                        <img
+                          src={track.artworkUrl}
+                          alt=""
+                          className="w-11 h-11 rounded-lg object-cover bg-zinc-900 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-lg bg-zinc-800 flex items-center justify-center text-zinc-500 shrink-0">
+                          <Music2 className="w-4 h-4" />
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-zinc-100 truncate">
+                          {track.title}
+                        </p>
+                        <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+                          {track.artists.join(', ')}
+                          {track.album ? ` · ${track.album}` : ''}
+                        </p>
+                      </div>
+
+                      <span className="text-[11px] font-mono text-zinc-500 tabular-nums shrink-0">
+                        {formatDuration(track.durationMs)}
+                      </span>
+
+                      <button
+                        type="button"
+                        disabled={isAdding}
+                        onClick={() => void handleAddAppleMusicResult(track)}
+                        className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                          isAdded
+                            ? 'bg-[#fa233b]/15 text-[#ff5c70] border border-[#fa233b]/35'
+                            : 'bg-white/10 hover:bg-[#fa233b] text-zinc-100 hover:text-white'
+                        }`}
+                      >
+                        {isAdding ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : isAdded ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            Added
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="w-3.5 h-3.5" />
+                            Add
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {isSearchingAm && (
+                  <div className="py-6 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#ff4d62]" />
+                    Searching Apple Music…
+                  </div>
+                )}
+              </div>
+            </div>
+          )
         ) : (
           <form onSubmit={handleAddManual} className="p-5 space-y-4">
             <p className="text-xs text-zinc-400 leading-relaxed">
               Add a canonical track directly to your local playlist. When you
-              push to Spotify, YouTube Music, or TIDAL, Seiri will match it via
-              each platform’s official API.
+              push to Spotify, YouTube Music, TIDAL, or Apple Music, Seiri will
+              match it via each platform’s official API.
             </p>
             <div>
               <label

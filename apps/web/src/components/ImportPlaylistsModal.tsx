@@ -9,7 +9,9 @@ import {
 } from 'lucide-react';
 import { YouTubeIcon } from './YouTubeIcon';
 import { TidalIcon } from './TidalIcon';
+import { AppleMusicIcon } from './AppleMusicIcon';
 import type {
+  AppleMusicPlaylistSummary,
   PlaylistSummary,
   SyncProvider,
   TidalPlaylistSummary,
@@ -22,6 +24,7 @@ interface ImportPlaylistsModalProps {
   spotifyPlaylists: PlaylistSummary[];
   youtubePlaylists: YouTubePlaylistSummary[];
   tidalPlaylists: TidalPlaylistSummary[];
+  appleMusicPlaylists?: AppleMusicPlaylistSummary[];
   isLoadingRemote: boolean;
   importingId: string | null;
   onClose: () => void;
@@ -37,6 +40,10 @@ interface ImportPlaylistsModalProps {
     playlist: TidalPlaylistSummary,
     linkToActiveLocal: boolean,
   ) => Promise<void>;
+  onImportAppleMusic?: (
+    playlist: AppleMusicPlaylistSummary,
+    linkToActiveLocal: boolean,
+  ) => Promise<void>;
 }
 
 export function ImportPlaylistsModal({
@@ -45,12 +52,14 @@ export function ImportPlaylistsModal({
   spotifyPlaylists,
   youtubePlaylists,
   tidalPlaylists,
+  appleMusicPlaylists = [],
   isLoadingRemote,
   importingId,
   onClose,
   onImportSpotify,
   onImportYouTube,
   onImportTidal,
+  onImportAppleMusic,
 }: ImportPlaylistsModalProps) {
   const [search, setSearch] = useState('');
 
@@ -88,15 +97,28 @@ export function ImportPlaylistsModal({
     );
   }, [tidalPlaylists, search]);
 
+  const filteredAppleMusic = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return appleMusicPlaylists;
+    return appleMusicPlaylists.filter(
+      (pl) =>
+        pl.name.toLowerCase().includes(q) ||
+        pl.description.toLowerCase().includes(q),
+    );
+  }, [appleMusicPlaylists, search]);
+
   if (!open) return null;
 
   const isSpotify = open === 'spotify';
   const isTidal = open === 'tidal';
+  const isAppleMusic = open === 'apple-music';
   const providerLabel = isSpotify
     ? 'Spotify'
     : isTidal
       ? 'TIDAL'
-      : 'YouTube';
+      : isAppleMusic
+        ? 'Apple Music'
+        : 'YouTube';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -116,6 +138,10 @@ export function ImportPlaylistsModal({
               <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 flex items-center justify-center">
                 <TidalIcon className="w-4 h-4" />
               </div>
+            ) : isAppleMusic ? (
+              <div className="w-8 h-8 rounded-lg bg-[#fa233b]/15 border border-[#fa233b]/35 text-[#ff4d62] flex items-center justify-center">
+                <AppleMusicIcon className="w-4 h-4" />
+              </div>
             ) : (
               <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center">
                 <YouTubeIcon className="w-4 h-4" />
@@ -130,7 +156,9 @@ export function ImportPlaylistsModal({
                   ? 'Pull Spotify playlists into your canonical local library.'
                   : isTidal
                     ? 'Pull TIDAL playlists (with ISRCs) into Local or link to an existing local playlist.'
-                    : 'Import into Local or link to an existing local playlist (zero-quota cross-matching).'}
+                    : isAppleMusic
+                      ? 'Pull Apple Music playlists (with catalog ISRCs) into Local or link to an existing local playlist.'
+                      : 'Import into Local or link to an existing local playlist (zero-quota cross-matching).'}
               </p>
             </div>
           </div>
@@ -295,6 +323,75 @@ export function ImportPlaylistsModal({
                         )}
                         {busy ? 'Importing…' : 'Import'}
                       </button>
+                    </div>
+                  </div>
+                );
+              })
+            )
+          ) : isAppleMusic ? (
+            filteredAppleMusic.length === 0 ? (
+              <p className="py-14 text-center text-xs text-zinc-500">
+                No Apple Music library playlists found.
+              </p>
+            ) : (
+              filteredAppleMusic.map((pl) => {
+                const busy = importingId === pl.id;
+                return (
+                  <div
+                    key={pl.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-[#0b0d10] border border-white/[0.07]"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {pl.coverImageUrl ? (
+                        <img
+                          src={pl.coverImageUrl}
+                          alt=""
+                          className="w-11 h-11 rounded-lg object-cover shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-lg bg-zinc-800 flex items-center justify-center text-[#ff4d62]/80 shrink-0">
+                          <AppleMusicIcon className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white truncate">
+                          {pl.name}
+                        </p>
+                        <p className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
+                          {pl.itemCount > 0 ? `${pl.itemCount} tracks · ` : ''}
+                          {pl.isPublic ? 'Public' : 'Library'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {activeLocalPlaylistName && onImportAppleMusic && (
+                        <button
+                          type="button"
+                          disabled={importingId !== null}
+                          onClick={() => void onImportAppleMusic(pl, true)}
+                          title={`Link to current local playlist "${activeLocalPlaylistName}" with ISRC cross-matching`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/12 text-[11px] font-medium text-zinc-200 cursor-pointer disabled:opacity-40"
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          Link to Active
+                        </button>
+                      )}
+                      {onImportAppleMusic && (
+                        <button
+                          type="button"
+                          disabled={importingId !== null}
+                          onClick={() => void onImportAppleMusic(pl, false)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#fa233b] hover:bg-[#ff3b52] disabled:opacity-40 text-white font-semibold text-xs cursor-pointer"
+                        >
+                          {busy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          {busy ? 'Importing…' : 'Import'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

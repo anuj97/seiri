@@ -39,6 +39,22 @@ export interface TidalTrackBinding {
   matchedAt: string;
 }
 
+export interface AppleMusicTrackBinding {
+  catalogId: string;
+  libraryId?: string | null;
+  storefront: string;
+  title: string;
+  artists: string[];
+  album: string;
+  durationMs: number;
+  isrc: string | null;
+  artworkUrl: string | null;
+  externalUrl: string;
+  matchedBy: TrackBindingSource;
+  confidence: number;
+  matchedAt: string;
+}
+
 export interface CanonicalTrack {
   id: string;
   title: string;
@@ -52,6 +68,7 @@ export interface CanonicalTrack {
   spotify?: SpotifyTrackBinding;
   youtube?: YouTubeTrackBinding;
   tidal?: TidalTrackBinding;
+  appleMusic?: AppleMusicTrackBinding;
   createdAt: string;
   updatedAt: string;
 }
@@ -68,6 +85,9 @@ export interface CanonicalTrackInput {
   spotify?: Omit<SpotifyTrackBinding, 'matchedAt'> & { matchedAt?: string };
   youtube?: Omit<YouTubeTrackBinding, 'matchedAt'> & { matchedAt?: string };
   tidal?: Omit<TidalTrackBinding, 'matchedAt'> & { matchedAt?: string };
+  appleMusic?: Omit<AppleMusicTrackBinding, 'matchedAt'> & {
+    matchedAt?: string;
+  };
 }
 
 export interface LocalPlaylistEntry {
@@ -112,10 +132,25 @@ export interface TidalPlaylistLink {
   lastSyncedAt: string;
 }
 
+export interface AppleMusicPlaylistLink {
+  playlistId: string;
+  globalId?: string | null;
+  name: string;
+  externalUrl: string;
+  canEdit: boolean;
+  createdBySeiri: boolean;
+  storefront: string;
+  lastSyncedRevision: number;
+  lastSyncedModifiedAt: string;
+  lastSyncedTrackIds: string[];
+  lastSyncedAt: string;
+}
+
 export interface LocalPlaylistLinks {
   spotify?: SpotifyPlaylistLink;
   youtube?: YouTubePlaylistLink;
   tidal?: TidalPlaylistLink;
+  appleMusic?: AppleMusicPlaylistLink;
 }
 
 export interface LocalPlaylist {
@@ -163,6 +198,7 @@ export interface LocalPlaylistSummary {
   spotifySyncState: ProviderSyncState;
   youtubeSyncState: ProviderSyncState;
   tidalSyncState: ProviderSyncState;
+  appleMusicSyncState: ProviderSyncState;
   hasPausedCheckpoint: boolean;
   createdAt: string;
   updatedAt: string;
@@ -186,6 +222,7 @@ export interface PublicPlaylistExternalLinks {
   spotifyUrl?: string;
   youtubeUrl?: string;
   tidalUrl?: string;
+  appleMusicUrl?: string;
 }
 
 export interface PublicTrackSummary {
@@ -201,6 +238,7 @@ export interface PublicTrackSummary {
   spotifyUrl?: string | null;
   youtubeUrl?: string | null;
   tidalUrl?: string | null;
+  appleMusicUrl?: string | null;
 }
 
 export interface PublicPlaylistView {

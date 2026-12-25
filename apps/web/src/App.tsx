@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { YouTubeIcon } from './components/YouTubeIcon';
 import { TidalIcon } from './components/TidalIcon';
+import { AppleMusicIcon } from './components/AppleMusicIcon';
 import {
   auth,
   clearPendingSignInEmail,
@@ -51,6 +52,16 @@ import {
 } from './lib/tidalConfig';
 import type { HydratedTidalTrack } from './lib/tidalJsonApi';
 import { TidalPlaylistService } from './lib/tidalService';
+import {
+  authorizeAppleMusic,
+  getCachedAppleMusicSession,
+  signOutAppleMusic,
+} from './lib/appleMusicClient';
+import { parseAppleMusicTrackId } from './lib/appleMusicConfig';
+import {
+  AppleMusicPlaylistService,
+  type HydratedAppleMusicTrack,
+} from './lib/appleMusicService';
 import { SpotifyPlaylistService } from './lib/playlistService';
 import {
   seiriApi,
@@ -65,6 +76,8 @@ import {
   triggerTextDownload,
 } from './lib/playlistUtils';
 import type {
+  AppleMusicPlaylistSummary,
+  AppleMusicUserProfile,
   CanonicalTrack,
   CanonicalTrackInput,
   CreateLocalPlaylistInput,
@@ -101,7 +114,10 @@ import { ImportPlaylistsModal } from './components/ImportPlaylistsModal';
 import { YouTubeSyncModal } from './components/YouTubeSyncModal';
 import { SpotifySyncModal } from './components/SpotifySyncModal';
 import { TidalSyncModal } from './components/TidalSyncModal';
+import { AppleMusicSyncModal } from './components/AppleMusicSyncModal';
 import { PinTrackBindingModal } from './components/PinTrackBindingModal';
+
+const APPLE_MUSIC_SESSION_FLAG = 'seiri.appleMusic.wasConnected';
 
 function parsePublicShareIdFromLocation(): string | null {
   if (typeof window === 'undefined') return null;
@@ -148,6 +164,7 @@ function buildLocalExportCsv(playlist: HydratedLocalPlaylist): string {
     'Spotify URI',
     'YouTube URL',
     'TIDAL URL',
+    'Apple Music URL',
     'Added At',
   ];
   const rows = playlist.hydratedItems.map((entry) => [
@@ -160,6 +177,7 @@ function buildLocalExportCsv(playlist: HydratedLocalPlaylist): string {
     entry.track.spotify?.uri ?? '',
     entry.track.youtube?.externalUrl ?? '',
     entry.track.tidal?.externalUrl ?? '',
+    entry.track.appleMusic?.externalUrl ?? '',
     entry.addedAt,
   ]);
   return [header, ...rows]
@@ -243,6 +261,16 @@ export function App() {
     TidalPlaylistSummary[]
   >([]);
 
+  // Apple Music Connection State
+  const [appleMusicService, setAppleMusicService] =
+    useState<AppleMusicPlaylistService | null>(null);
+  const [appleMusicUser, setAppleMusicUser] =
+    useState<AppleMusicUserProfile | null>(null);
+  const [isConnectingAppleMusic, setIsConnectingAppleMusic] = useState(false);
+  const [remoteAppleMusicPlaylists, setRemoteAppleMusicPlaylists] = useState<
+    AppleMusicPlaylistSummary[]
+  >([]);
+
   // Modals & Drawers
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [connectModal, setConnectModal] = useState<'youtube' | null>(null);
@@ -270,6 +298,10 @@ export function App() {
     direction: SyncDirection;
   }>({ open: false, direction: 'push' });
   const [tidalSyncModal, setTidalSyncModal] = useState<{
+    open: boolean;
+    direction: SyncDirection;
+  }>({ open: false, direction: 'push' });
+  const [appleMusicSyncModal, setAppleMusicSyncModal] = useState<{
     open: boolean;
     direction: SyncDirection;
   }>({ open: false, direction: 'push' });
@@ -719,6 +751,26 @@ export function App() {
 
     void bootstrapTidal();
 
+    async function bootstrapAppleMusic() {
+      if (typeof window === 'undefined') return;
+      if (window.localStorage.getItem(APPLE_MUSIC_SESSION_FLAG) !== '1') return;
+      try {
+        const tokenRes = await seiriApi.getAppleMusicDeveloperToken();
+        if (!active || !tokenRes.configured || !tokenRes.developerToken) return;
+        const session = await getCachedAppleMusicSession(tokenRes.developerToken);
+        if (!active || !session) return;
+        const service = new AppleMusicPlaylistService(session);
+        const profile = await service.getCurrentUser();
+        if (!active) return;
+        setAppleMusicService(service);
+        setAppleMusicUser(profile);
+      } catch {
+        // Ignore silent Apple Music session restore failures
+      }
+    }
+
+    void bootstrapAppleMusic();
+
     return () => {
       active = false;
     };
@@ -846,6 +898,65 @@ export function App() {
     );
   };
 
+  const handleConnectAppleMusic = async () => {
+    if (isConnectingAppleMusic) return;
+    setIsConnectingAppleMusic(true);
+    try {
+      const tokenRes = await seiriApi.getAppleMusicDeveloperToken();
+      if (!tokenRes.configured || !tokenRes.developerToken) {
+        pushToast(
+          'info',
+          'Apple Music isn’t connected yet',
+          'Apple Music isn’t configured on this Seiri instance yet.',
+        );
+        return;
+      }
+
+      const session = await authorizeAppleMusic(tokenRes.developerToken);
+      const service = new AppleMusicPlaylistService(session);
+      const profile = await service.getCurrentUser();
+      try {
+        window.localStorage.setItem(APPLE_MUSIC_SESSION_FLAG, '1');
+      } catch {
+        // ignore storage errors
+      }
+      setAppleMusicService(service);
+      setAppleMusicUser(profile);
+      pushToast(
+        'success',
+        'Apple Music connected',
+        `Storefront ${profile.storefront.toUpperCase()} ready to import & sync.`,
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Apple Music connection failed',
+        err instanceof Error
+          ? err.message
+          : 'Apple Music authorization failed.',
+      );
+    } finally {
+      setIsConnectingAppleMusic(false);
+    }
+  };
+
+  const handleDisconnectAppleMusic = async () => {
+    await signOutAppleMusic();
+    try {
+      window.localStorage.removeItem(APPLE_MUSIC_SESSION_FLAG);
+    } catch {
+      // ignore storage errors
+    }
+    setAppleMusicService(null);
+    setAppleMusicUser(null);
+    setRemoteAppleMusicPlaylists([]);
+    pushToast(
+      'info',
+      'Apple Music disconnected',
+      'Your local playlists remain intact.',
+    );
+  };
+
   // ---- Import Modals ----
 
   const openImportSpotify = async () => {
@@ -902,6 +1013,27 @@ export function App() {
       pushToast(
         'error',
         'Could not load TIDAL playlists',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setIsLoadingRemoteList(false);
+    }
+  };
+
+  const openImportAppleMusic = async () => {
+    if (!appleMusicService || !appleMusicUser) {
+      await handleConnectAppleMusic();
+      return;
+    }
+    setImportModal('apple-music');
+    setIsLoadingRemoteList(true);
+    try {
+      const list = await appleMusicService.getAllPlaylists();
+      setRemoteAppleMusicPlaylists(list);
+    } catch (err) {
+      pushToast(
+        'error',
+        'Could not load Apple Music playlists',
         err instanceof Error ? err.message : undefined,
       );
     } finally {
@@ -1045,6 +1177,55 @@ export function App() {
     }
   };
 
+  const handleImportAppleMusicPlaylist = async (
+    amPl: AppleMusicPlaylistSummary,
+    linkToActiveLocal: boolean,
+  ) => {
+    if (!appleMusicService || !appleMusicUser) return;
+    setImportingId(amPl.id);
+    try {
+      const tracks = await appleMusicService.getPlaylistTracks(amPl.id);
+
+      const res = await seiriApi.importAppleMusicPlaylist({
+        appleMusicPlaylistId: amPl.id,
+        globalId: amPl.globalId,
+        name: amPl.name,
+        description: amPl.description,
+        canEdit: amPl.canEdit,
+        createdBySeiri: false,
+        isPublic: amPl.isPublic,
+        storefront: appleMusicUser.storefront,
+        lastModifiedAt: amPl.lastModifiedAt,
+        coverImageUrl: amPl.coverImageUrl,
+        externalUrl: amPl.externalUrl,
+        tracks,
+        linkToLocalPlaylistId:
+          linkToActiveLocal && activePlaylist ? activePlaylist.id : undefined,
+      });
+
+      await refreshLocalLibrary(res.playlist.id);
+      setActivePlaylist(res.playlist);
+      setImportModal(null);
+      pushToast(
+        'success',
+        linkToActiveLocal
+          ? 'Apple Music playlist linked'
+          : 'Imported from Apple Music',
+        linkToActiveLocal
+          ? `Linked “${amPl.name}” — cross-matched ${res.crossLinkedCount} tracks via ISRC & metadata.`
+          : `“${res.playlist.name}” (${res.playlist.hydratedItems.length} tracks) is saved locally.`,
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Apple Music import failed',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setImportingId(null);
+    }
+  };
+
   // ---- Open Sync Modals ----
 
   const handleOpenSpotifySync = async (direction: SyncDirection) => {
@@ -1094,6 +1275,24 @@ export function App() {
       pushToast(
         'error',
         'Could not fetch TIDAL playlists',
+        err instanceof Error ? err.message : undefined,
+      );
+    }
+  };
+
+  const handleOpenAppleMusicSync = async (direction: SyncDirection) => {
+    if (!appleMusicService || !appleMusicUser) {
+      await handleConnectAppleMusic();
+      return;
+    }
+    try {
+      const list = await appleMusicService.getAllPlaylists();
+      setRemoteAppleMusicPlaylists(list);
+      setAppleMusicSyncModal({ open: true, direction });
+    } catch (err) {
+      pushToast(
+        'error',
+        'Could not fetch Apple Music playlists',
         err instanceof Error ? err.message : undefined,
       );
     }
@@ -1418,7 +1617,7 @@ export function App() {
       pushToast(
         'success',
         'Local playlist deleted',
-        `Deleted “${target.name}” locally (remote Spotify/YouTube/TIDAL playlists were untouched).`,
+        `Deleted “${target.name}” locally (remote Spotify/YouTube/TIDAL/Apple Music playlists were untouched).`,
       );
     } catch (err) {
       pushToast(
@@ -1442,7 +1641,9 @@ export function App() {
           ? 'Spotify'
           : provider === 'tidal'
             ? 'TIDAL'
-            : 'YouTube';
+            : provider === 'apple-music'
+              ? 'Apple Music'
+              : 'YouTube';
       pushToast(
         'info',
         `Unlinked ${providerLabel}`,
@@ -1557,6 +1758,73 @@ export function App() {
       await loadActivePlaylist(activePlaylist.id);
     }
     pushToast('success', 'TIDAL track pinned');
+  };
+
+  const handlePinAppleMusicByUrlOrId = async (
+    trackId: string,
+    urlOrId: string,
+  ) => {
+    const parsedId = parseAppleMusicTrackId(urlOrId);
+    if (!parsedId) {
+      throw new Error(
+        'Invalid Apple Music song URL or catalog ID (expected https://music.apple.com/.../song/.../<id> or numeric ID).',
+      );
+    }
+
+    const storefront = appleMusicUser?.storefront ?? 'us';
+    let hydrated: HydratedAppleMusicTrack | undefined;
+    if (appleMusicService && appleMusicUser) {
+      const fetched = await appleMusicService.getSongsByIds(
+        [parsedId],
+        storefront,
+      );
+      hydrated = fetched.get(parsedId);
+    }
+
+    const updatedTrack = await seiriApi.pinAppleMusicToTrack({
+      trackId,
+      catalogId: parsedId,
+      storefront,
+      title: hydrated?.title,
+      artists: hydrated?.artists,
+      album: hydrated?.album,
+      durationMs: hydrated?.durationMs,
+      isrc: hydrated?.isrc,
+      artworkUrl: hydrated?.artworkUrl,
+      externalUrl: hydrated?.externalUrl,
+      matchedBy: 'manual',
+      confidence: 1,
+    });
+    setPinTrackTarget(updatedTrack);
+    if (activePlaylist) {
+      await loadActivePlaylist(activePlaylist.id);
+    }
+    pushToast('success', 'Apple Music track pinned');
+  };
+
+  const handlePinAppleMusicMatch = async (
+    trackId: string,
+    match: HydratedAppleMusicTrack,
+  ) => {
+    const updatedTrack = await seiriApi.pinAppleMusicToTrack({
+      trackId,
+      catalogId: match.catalogId,
+      storefront: appleMusicUser?.storefront ?? 'us',
+      title: match.title,
+      artists: match.artists,
+      album: match.album,
+      durationMs: match.durationMs,
+      isrc: match.isrc,
+      artworkUrl: match.artworkUrl,
+      externalUrl: match.externalUrl,
+      matchedBy: 'manual',
+      confidence: 1,
+    });
+    setPinTrackTarget(updatedTrack);
+    if (activePlaylist) {
+      await loadActivePlaylist(activePlaylist.id);
+    }
+    pushToast('success', 'Apple Music track pinned');
   };
 
   // Selection with Shift+Click
@@ -1685,6 +1953,7 @@ export function App() {
         spotifyUser={spotifyUser}
         youtubeAuth={youtubeAuth}
         tidalUser={tidalUser}
+        appleMusicUser={appleMusicUser}
         quotaStatus={quotaStatus}
         isRefreshing={isLoadingLibrary || isLoadingActive}
         onRefresh={() => {
@@ -1701,6 +1970,8 @@ export function App() {
         onDisconnectYouTube={() => void handleDisconnectYouTube()}
         onOpenConnectTidal={() => void handleConnectTidal()}
         onDisconnectTidal={handleDisconnectTidal}
+        onOpenConnectAppleMusic={() => void handleConnectAppleMusic()}
+        onDisconnectAppleMusic={() => void handleDisconnectAppleMusic()}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
       />
 
@@ -1720,6 +1991,9 @@ export function App() {
             runWhenSignedIn(() => void openImportYouTube())
           }
           onImportTidal={() => runWhenSignedIn(() => void openImportTidal())}
+          onImportAppleMusic={() =>
+            runWhenSignedIn(() => void openImportAppleMusic())
+          }
         />
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0b0d10]">
@@ -1740,6 +2014,9 @@ export function App() {
                 onOpenSpotifySync={(dir) => void handleOpenSpotifySync(dir)}
                 onOpenYouTubeSync={(dir) => void handleOpenYouTubeSync(dir)}
                 onOpenTidalSync={(dir) => void handleOpenTidalSync(dir)}
+                onOpenAppleMusicSync={(dir) =>
+                  void handleOpenAppleMusicSync(dir)
+                }
                 onUnlinkProvider={(provider) =>
                   void handleUnlinkProvider(provider)
                 }
@@ -1768,7 +2045,7 @@ export function App() {
             </>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-              <div className="max-w-lg w-full space-y-5">
+              <div className="max-w-2xl w-full space-y-5">
                 <div className="w-14 h-14 rounded-2xl bg-[#1ed760]/12 border border-[#1ed760]/30 flex items-center justify-center text-[#1ed760] mx-auto">
                   {isLoadingLibrary ? (
                     <Disc3 className="w-7 h-7 animate-spin" />
@@ -1798,8 +2075,8 @@ export function App() {
                           Cloud Firestore
                         </code>
                         . Create a new playlist, keep it private or share via
-                        public link, and sync with Spotify, YouTube Music, or
-                        TIDAL anytime.
+                        public link, and sync with Spotify, YouTube Music,
+                        TIDAL, or Apple Music anytime.
                       </>
                     ) : (
                       <>
@@ -1807,15 +2084,16 @@ export function App() {
                         <code className="font-mono text-zinc-300">
                           apps/api/.data/
                         </code>
-                        . Import from Spotify, YouTube Music, or TIDAL, edit
-                        locally, and push or pull whenever you choose.
+                        . Import from Spotify, YouTube Music, TIDAL, or Apple
+                        Music, edit locally, and push or pull whenever you
+                        choose.
                       </>
                     )}
                   </p>
                 </div>
 
                 {!isLoadingLibrary && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-2">
                       <button
                         type="button"
                         onClick={() =>
@@ -1861,6 +2139,17 @@ export function App() {
                         <TidalIcon className="w-5 h-5" />
                         Import from TIDAL
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runWhenSignedIn(() => void openImportAppleMusic())
+                        }
+                        className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#141820] hover:bg-[#191f2a] border border-[#fa233b]/30 text-xs font-semibold text-[#ff5c70] cursor-pointer transition-colors"
+                      >
+                        <AppleMusicIcon className="w-5 h-5" />
+                        Import from Apple Music
+                      </button>
                     </div>
                 )}
               </div>
@@ -1885,12 +2174,14 @@ export function App() {
         spotifyPlaylists={remoteSpotifyPlaylists}
         youtubePlaylists={remoteYouTubePlaylists}
         tidalPlaylists={remoteTidalPlaylists}
+        appleMusicPlaylists={remoteAppleMusicPlaylists}
         isLoadingRemote={isLoadingRemoteList}
         importingId={importingId}
         onClose={() => setImportModal(null)}
         onImportSpotify={handleImportSpotifyPlaylist}
         onImportYouTube={handleImportYouTubePlaylist}
         onImportTidal={handleImportTidalPlaylist}
+        onImportAppleMusic={handleImportAppleMusicPlaylist}
       />
 
       {activePlaylist && (
@@ -1900,6 +2191,8 @@ export function App() {
             playlistName={activePlaylist.name}
             spotifyConnected={Boolean(spotifyService)}
             tidalConnected={Boolean(tidalService)}
+            appleMusicConnected={Boolean(appleMusicService)}
+            appleMusicStorefront={appleMusicUser?.storefront ?? 'us'}
             onClose={() => setAddTracksOpen(false)}
             onConnectSpotify={() => {
               setAddTracksOpen(false);
@@ -1909,6 +2202,10 @@ export function App() {
               setAddTracksOpen(false);
               void handleConnectTidal();
             }}
+            onConnectAppleMusic={() => {
+              setAddTracksOpen(false);
+              void handleConnectAppleMusic();
+            }}
             onSearchSpotify={
               spotifyService
                 ? (q, offset) => spotifyService.searchTracks(q, offset)
@@ -1917,6 +2214,12 @@ export function App() {
             onSearchTidal={
               tidalService && tidalUser
                 ? (q) => tidalService.searchTracks(q, tidalUser.countryCode)
+                : undefined
+            }
+            onSearchAppleMusic={
+              appleMusicService && appleMusicUser
+                ? (q) =>
+                    appleMusicService.searchSongs(q, appleMusicUser.storefront)
                 : undefined
             }
             onAddTracks={handleAddTracks}
@@ -1945,7 +2248,7 @@ export function App() {
           <ConfirmModal
             open={deleteConfirmOpen}
             title="Delete local playlist?"
-            description={`“${activePlaylist.name}” will be removed from your local library. Linked Spotify, YouTube Music, or TIDAL playlists will NOT be deleted remotely.`}
+            description={`“${activePlaylist.name}” will be removed from your local library. Linked Spotify, YouTube Music, TIDAL, or Apple Music playlists will NOT be deleted remotely.`}
             confirmLabel="Delete Local Playlist"
             destructive
             isBusy={isMutating}
@@ -2011,6 +2314,25 @@ export function App() {
               }}
             />
           )}
+
+          {appleMusicService && appleMusicUser && (
+            <AppleMusicSyncModal
+              open={appleMusicSyncModal.open}
+              initialDirection={appleMusicSyncModal.direction}
+              playlist={activePlaylist}
+              appleMusicService={appleMusicService}
+              appleMusicUser={appleMusicUser}
+              appleMusicPlaylists={remoteAppleMusicPlaylists}
+              onClose={() =>
+                setAppleMusicSyncModal((prev) => ({ ...prev, open: false }))
+              }
+              onSyncCompleted={async (updated) => {
+                setActivePlaylist(updated);
+                await refreshLocalLibrary(updated.id);
+                pushToast('success', 'Apple Music sync completed');
+              }}
+            />
+          )}
         </>
       )}
 
@@ -2036,6 +2358,7 @@ export function App() {
         spotifyConnected={Boolean(spotifyService)}
         youtubeConnected={Boolean(youtubeAuth?.connected)}
         tidalConnected={Boolean(tidalService)}
+        appleMusicConnected={Boolean(appleMusicService)}
         onClose={() => setPinTrackTarget(null)}
         onPinYouTube={handlePinYouTubeBinding}
         onSearchSpotify={
@@ -2051,6 +2374,13 @@ export function App() {
             : undefined
         }
         onPinTidalTrack={handlePinTidalMatch}
+        onPinAppleMusicByUrlOrId={handlePinAppleMusicByUrlOrId}
+        onSearchAppleMusic={
+          appleMusicService && appleMusicUser
+            ? (q) => appleMusicService.searchSongs(q, appleMusicUser.storefront)
+            : undefined
+        }
+        onPinAppleMusicTrack={handlePinAppleMusicMatch}
       />
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />

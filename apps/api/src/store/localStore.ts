@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AppleMusicPlaylistLink,
+  AppleMusicTrackBinding,
   CanonicalTrack,
   CanonicalTrackInput,
   CreateLocalPlaylistInput,
@@ -117,6 +119,7 @@ export class LocalLibraryStore {
   private isrcIndex = new Map<string, string>();
   private youtubeVideoIndex = new Map<string, string>();
   private tidalTrackIdIndex = new Map<string, string>();
+  private appleMusicCatalogIdIndex = new Map<string, string>();
   private titleArtistIndex = new Map<string, string>();
 
   constructor(dataDirOrOptions: string | LocalLibraryStoreMemoryOptions) {
@@ -241,6 +244,7 @@ export class LocalLibraryStore {
     this.isrcIndex.clear();
     this.youtubeVideoIndex.clear();
     this.tidalTrackIdIndex.clear();
+    this.appleMusicCatalogIdIndex.clear();
     this.titleArtistIndex.clear();
 
     for (const track of Object.values(this.state.tracks)) {
@@ -260,6 +264,9 @@ export class LocalLibraryStore {
     }
     if (track.tidal?.id) {
       this.tidalTrackIdIndex.set(track.tidal.id, track.id);
+    }
+    if (track.appleMusic?.catalogId) {
+      this.appleMusicCatalogIdIndex.set(track.appleMusic.catalogId, track.id);
     }
     const primaryArtist = track.artists[0] ?? '';
     if (track.title && primaryArtist) {
@@ -384,6 +391,11 @@ export class LocalLibraryStore {
     return id ? (this.state.tracks[id] ?? null) : null;
   }
 
+  findTrackByAppleMusicCatalogId(catalogId: string): CanonicalTrack | null {
+    const id = this.appleMusicCatalogIdIndex.get(catalogId);
+    return id ? (this.state.tracks[id] ?? null) : null;
+  }
+
   findTrackByTitleAndArtist(
     title: string,
     primaryArtist: string,
@@ -395,7 +407,7 @@ export class LocalLibraryStore {
 
   /**
    * Upserts a canonical track using deterministic identity precedence:
-   * 1) Spotify URI, 2) TIDAL track ID, 3) YouTube videoId, 4) ISRC, 5) normalized title+artist (when binding missing).
+   * 1) Spotify URI, 2) TIDAL track ID, 3) Apple Music catalog ID, 4) YouTube videoId, 5) ISRC, 6) normalized title+artist.
    */
   upsertTrack(input: CanonicalTrackInput): CanonicalTrack {
     const now = new Date().toISOString();
@@ -406,6 +418,9 @@ export class LocalLibraryStore {
     }
     if (!existing && input.tidal?.id) {
       existing = this.findTrackByTidalId(input.tidal.id);
+    }
+    if (!existing && input.appleMusic?.catalogId) {
+      existing = this.findTrackByAppleMusicCatalogId(input.appleMusic.catalogId);
     }
     if (!existing && input.youtube?.videoId) {
       existing = this.findTrackByYouTubeVideoId(input.youtube.videoId);
@@ -437,12 +452,17 @@ export class LocalLibraryStore {
           Boolean(input.tidal?.id) &&
           Boolean(candidate.tidal?.id) &&
           input.tidal?.id !== candidate.tidal?.id;
+        const appleMusicConflict =
+          Boolean(input.appleMusic?.catalogId) &&
+          Boolean(candidate.appleMusic?.catalogId) &&
+          input.appleMusic?.catalogId !== candidate.appleMusic?.catalogId;
 
         if (
           durationCompatible &&
           !spotifyConflict &&
           !youtubeConflict &&
-          !tidalConflict
+          !tidalConflict &&
+          !appleMusicConflict
         ) {
           existing = candidate;
         }
@@ -479,6 +499,12 @@ export class LocalLibraryStore {
               matchedAt: input.tidal.matchedAt ?? now,
             }
           : existing.tidal,
+        appleMusic: input.appleMusic
+          ? {
+              ...input.appleMusic,
+              matchedAt: input.appleMusic.matchedAt ?? now,
+            }
+          : existing.appleMusic,
         updatedAt: now,
       };
       this.state.tracks[updated.id] = updated;
@@ -506,6 +532,9 @@ export class LocalLibraryStore {
         : undefined,
       tidal: input.tidal
         ? { ...input.tidal, matchedAt: input.tidal.matchedAt ?? now }
+        : undefined,
+      appleMusic: input.appleMusic
+        ? { ...input.appleMusic, matchedAt: input.appleMusic.matchedAt ?? now }
         : undefined,
       createdAt: now,
       updatedAt: now,
@@ -614,6 +643,44 @@ export class LocalLibraryStore {
     return updated;
   }
 
+  bindAppleMusicToTrack(
+    trackId: string,
+    binding: Omit<AppleMusicTrackBinding, 'matchedAt'> & { matchedAt?: string },
+    metadataPatch?: {
+      isrc?: string | null;
+      album?: string;
+      artworkUrl?: string | null;
+      durationMs?: number;
+      artists?: string[];
+      title?: string;
+    },
+  ): CanonicalTrack | null {
+    const existing = this.state.tracks[trackId];
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    const updated: CanonicalTrack = {
+      ...existing,
+      title: metadataPatch?.title || existing.title,
+      artists:
+        metadataPatch?.artists && metadataPatch.artists.length > 0
+          ? metadataPatch.artists
+          : existing.artists,
+      album: metadataPatch?.album || existing.album,
+      artworkUrl: metadataPatch?.artworkUrl ?? existing.artworkUrl,
+      durationMs: metadataPatch?.durationMs || existing.durationMs,
+      isrc: metadataPatch?.isrc ?? existing.isrc,
+      appleMusic: {
+        ...binding,
+        matchedAt: binding.matchedAt ?? now,
+      },
+      updatedAt: now,
+    };
+    this.state.tracks[trackId] = updated;
+    this.rebuildIndexes();
+    this.persistTracks(trackId);
+    return updated;
+  }
+
   // ---- Local Canonical Playlists ----
 
   private computeSyncState(
@@ -623,7 +690,10 @@ export class LocalLibraryStore {
     const checkpoint = this.getCheckpoint(playlist.id, provider);
     if (checkpoint) return 'paused-quota';
 
-    const link = playlist.links[provider];
+    const link =
+      provider === 'apple-music'
+        ? playlist.links.appleMusic
+        : playlist.links[provider];
     if (!link) return 'unlinked';
 
     if (link.lastSyncedRevision >= playlist.revision) {
@@ -647,6 +717,7 @@ export class LocalLibraryStore {
     const spotifySyncState = this.computeSyncState(playlist, 'spotify');
     const youtubeSyncState = this.computeSyncState(playlist, 'youtube');
     const tidalSyncState = this.computeSyncState(playlist, 'tidal');
+    const appleMusicSyncState = this.computeSyncState(playlist, 'apple-music');
     const firstTrackArt =
       playlist.items
         .map((entry) => this.state.tracks[entry.trackId]?.artworkUrl)
@@ -666,10 +737,12 @@ export class LocalLibraryStore {
       spotifySyncState,
       youtubeSyncState,
       tidalSyncState,
+      appleMusicSyncState,
       hasPausedCheckpoint:
         spotifySyncState === 'paused-quota' ||
         youtubeSyncState === 'paused-quota' ||
-        tidalSyncState === 'paused-quota',
+        tidalSyncState === 'paused-quota' ||
+        appleMusicSyncState === 'paused-quota',
       createdAt: playlist.createdAt,
       updatedAt: playlist.updatedAt,
     };
@@ -715,6 +788,14 @@ export class LocalLibraryStore {
     return (
       Object.values(this.state.playlists).find(
         (pl) => pl.links.tidal?.playlistId === tidalPlaylistId,
+      ) ?? null
+    );
+  }
+
+  findPlaylistByAppleMusicId(appleMusicPlaylistId: string): LocalPlaylist | null {
+    return (
+      Object.values(this.state.playlists).find(
+        (pl) => pl.links.appleMusic?.playlistId === appleMusicPlaylistId,
       ) ?? null
     );
   }
@@ -778,6 +859,7 @@ export class LocalLibraryStore {
       spotifyUrl: entry.track.spotify?.externalUrl ?? null,
       youtubeUrl: entry.track.youtube?.externalUrl ?? null,
       tidalUrl: entry.track.tidal?.externalUrl ?? null,
+      appleMusicUrl: entry.track.appleMusic?.externalUrl ?? null,
     }));
 
     const externalLinks: PublicPlaylistView['externalLinks'] = {};
@@ -789,6 +871,9 @@ export class LocalLibraryStore {
     }
     if (hydrated.links.tidal?.externalUrl) {
       externalLinks.tidalUrl = hydrated.links.tidal.externalUrl;
+    }
+    if (hydrated.links.appleMusic?.externalUrl) {
+      externalLinks.appleMusicUrl = hydrated.links.appleMusic.externalUrl;
     }
 
     return {
@@ -916,6 +1001,7 @@ export class LocalLibraryStore {
     this.clearCheckpoint(playlistId, 'spotify');
     this.clearCheckpoint(playlistId, 'youtube');
     this.clearCheckpoint(playlistId, 'tidal');
+    this.clearCheckpoint(playlistId, 'apple-music');
     this.persistPlaylists(undefined, playlistId);
     return true;
   }
@@ -1211,6 +1297,28 @@ export class LocalLibraryStore {
       nextLinks.tidal = link;
     } else {
       delete nextLinks.tidal;
+    }
+    const updated: LocalPlaylist = {
+      ...existing,
+      links: nextLinks,
+      updatedAt: new Date().toISOString(),
+    };
+    this.state.playlists[playlistId] = updated;
+    this.persistPlaylists(playlistId);
+    return updated;
+  }
+
+  setAppleMusicLink(
+    playlistId: string,
+    link: AppleMusicPlaylistLink | undefined,
+  ): LocalPlaylist | null {
+    const existing = this.state.playlists[playlistId];
+    if (!existing) return null;
+    const nextLinks = { ...existing.links };
+    if (link) {
+      nextLinks.appleMusic = link;
+    } else {
+      delete nextLinks.appleMusic;
     }
     const updated: LocalPlaylist = {
       ...existing,

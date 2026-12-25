@@ -569,7 +569,7 @@ export function TrackTable({
                       <button
                         type="button"
                         onClick={() => onInspectTrackBindings(track)}
-                        title="Inspect or pin Spotify, YouTube & TIDAL track bindings"
+                        title="Inspect or pin Spotify, YouTube, TIDAL & Apple Music track bindings"
                         className="inline-flex items-center gap-1 cursor-pointer group/link"
                       >
                         <span
@@ -598,6 +598,15 @@ export function TrackTable({
                           }`}
                         >
                           TD
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border transition-colors ${
+                            track.appleMusic
+                              ? 'bg-[#fa233b]/15 border-[#fa233b]/35 text-[#ff5c70]'
+                              : 'bg-white/[0.03] border-white/[0.08] text-zinc-600 group-hover/link:text-zinc-300'
+                          }`}
+                        >
+                          AM
                         </span>
                       </button>
                     </td>

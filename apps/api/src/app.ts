@@ -5,6 +5,7 @@ import type {
   CreateLocalPlaylistInput,
   HealthResponse,
   PublicPlaylistView,
+  RemoteAppleMusicTrackSnapshot,
   RemoteSpotifyTrackSnapshot,
   RemoteTidalTrackSnapshot,
   SyncProvider,
@@ -34,6 +35,7 @@ import {
   resolveStaticDir,
   tryServeStatic,
 } from './staticFiles.ts';
+import { AppleMusicTokenManager } from './appleMusic/developerToken.ts';
 import {
   loadYouTubeAuthConfig,
   YouTubeAuthError,
@@ -56,6 +58,7 @@ export interface ApiServerOptions {
   youtubeClient?: YouTubeApiGateway;
   quotaLedger?: QuotaLedger;
   youtubeRetryDelaysMs?: number[];
+  appleMusicTokens?: AppleMusicTokenManager;
 }
 
 interface UserRuntimeContext {
@@ -117,6 +120,8 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
   const defaultWebOrigin = configuredWebOrigin || 'https://127.0.0.1:5173';
   const envDataDir = process.env.SEIRI_DATA_DIR?.trim();
   const staticDir = resolveStaticDir(options.staticDir);
+  const appleMusicTokens =
+    options.appleMusicTokens ?? new AppleMusicTokenManager();
 
   let persistence: UserStorePersistence | null = null;
   if (options.persistence !== undefined) {
@@ -751,6 +756,98 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       return;
     }
 
+    if (method === 'POST' && pathname === '/api/library/import/apple-music') {
+      const body = await readJsonBody<{
+        appleMusicPlaylistId: string;
+        globalId?: string | null;
+        name: string;
+        description: string;
+        canEdit: boolean;
+        createdBySeiri?: boolean;
+        isPublic?: boolean;
+        storefront: string;
+        lastModifiedAt: string;
+        coverImageUrl: string | null;
+        externalUrl: string;
+        tracks: RemoteAppleMusicTrackSnapshot[];
+        linkToLocalPlaylistId?: string;
+      }>(req);
+      if (!body.appleMusicPlaylistId || !body.name) {
+        throw new HttpError(
+          400,
+          'appleMusicPlaylistId and name are required.',
+        );
+      }
+      const result = syncCoordinator.importAppleMusicPlaylist({
+        ...body,
+        storefront: body.storefront || 'us',
+        tracks: body.tracks ?? [],
+      });
+      sendJson(res, 201, {
+        playlist: result.playlist,
+        summary: store.toSummary(store.getPlaylist(result.playlist.id)!),
+        crossLinkedCount: result.crossLinkedCount,
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/library/tracks/pin-apple-music') {
+      const body = await readJsonBody<{
+        trackId: string;
+        catalogId: string;
+        libraryId?: string | null;
+        storefront?: string;
+        title?: string;
+        artists?: string[];
+        album?: string;
+        durationMs?: number;
+        isrc?: string | null;
+        artworkUrl?: string | null;
+        externalUrl?: string;
+        matchedBy?: TrackBindingSource;
+        confidence?: number;
+      }>(req);
+      if (!body.trackId || !body.catalogId) {
+        throw new HttpError(400, 'trackId and catalogId are required.');
+      }
+      const existingTrack = store.getTrack(body.trackId);
+      if (!existingTrack) throw new HttpError(404, 'Track not found.');
+      const storefront = (body.storefront ?? 'us').trim().toLowerCase() || 'us';
+      const track = store.bindAppleMusicToTrack(
+        body.trackId,
+        {
+          catalogId: body.catalogId,
+          libraryId: body.libraryId ?? null,
+          storefront,
+          title: body.title || existingTrack.title,
+          artists:
+            body.artists && body.artists.length > 0
+              ? body.artists
+              : existingTrack.artists,
+          album: body.album ?? existingTrack.album,
+          durationMs: body.durationMs ?? existingTrack.durationMs,
+          isrc: body.isrc ?? existingTrack.isrc,
+          artworkUrl: body.artworkUrl ?? existingTrack.artworkUrl,
+          externalUrl:
+            body.externalUrl ||
+            `https://music.apple.com/${storefront}/song/${body.catalogId}`,
+          matchedBy: body.matchedBy ?? 'manual',
+          confidence: body.confidence ?? 1,
+        },
+        {
+          isrc: body.isrc,
+          album: body.album,
+          artworkUrl: body.artworkUrl,
+          durationMs: body.durationMs,
+          artists: body.artists,
+          title: body.title,
+        },
+      );
+      if (!track) throw new HttpError(404, 'Track not found.');
+      sendJson(res, 200, { track });
+      return;
+    }
+
     // Single Local Playlist CRUD
     const singlePlaylistMatch = matchPath(
       pathname,
@@ -936,7 +1033,7 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
 
     const unlinkMatch = matchPath(
       pathname,
-      /^\/api\/library\/playlists\/([^/]+)\/links\/(spotify|youtube|tidal)$/,
+      /^\/api\/library\/playlists\/([^/]+)\/links\/(spotify|youtube|tidal|apple-music)$/,
     );
     if (unlinkMatch && method === 'DELETE') {
       const playlistId = decodeURIComponent(unlinkMatch[1]);
@@ -946,7 +1043,9 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
           ? store.setSpotifyLink(playlistId, undefined)
           : provider === 'youtube'
             ? store.setYouTubeLink(playlistId, undefined)
-            : store.setTidalLink(playlistId, undefined);
+            : provider === 'tidal'
+              ? store.setTidalLink(playlistId, undefined)
+              : store.setAppleMusicLink(playlistId, undefined);
       if (!updated) throw new HttpError(404, 'Local playlist not found.');
       store.clearCheckpoint(playlistId, provider);
       sendJson(res, 200, {
@@ -1236,6 +1335,113 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       const playlist = syncCoordinator.commitTidalPush({
         ...body,
         pushedTrackIds: body.pushedTrackIds ?? [],
+      });
+      sendJson(res, 200, {
+        playlist,
+        summary: store.toSummary(store.getPlaylist(playlist.id)!),
+      });
+      return;
+    }
+
+    // ---- Apple Music Developer Token & Sync Routes ----
+    if (method === 'GET' && pathname === '/api/apple-music/developer-token') {
+      const token = appleMusicTokens.getDeveloperToken();
+      if (!token) {
+        sendJson(res, 200, {
+          configured: false,
+          developerToken: null,
+          expiresAt: null,
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        configured: true,
+        developerToken: token.developerToken,
+        expiresAt: token.expiresAt,
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/apple-music/plan') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        direction: 'push' | 'pull';
+        appleMusicPlaylistId: string | null;
+        appleMusicPlaylistName: string | null;
+        canEditTarget?: boolean;
+        createdBySeiri?: boolean;
+        storefront?: string;
+        remoteTracks: RemoteAppleMusicTrackSnapshot[];
+      }>(req);
+      if (!body.localPlaylistId || !body.direction) {
+        throw new HttpError(400, 'localPlaylistId and direction are required.');
+      }
+      const plan = syncCoordinator.planAppleMusicSync({
+        ...body,
+        remoteTracks: body.remoteTracks ?? [],
+      });
+      sendJson(res, 200, plan);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/apple-music/commit-pull') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        appleMusicPlaylistId: string;
+        globalId?: string | null;
+        appleMusicName: string;
+        externalUrl: string;
+        canEdit: boolean;
+        createdBySeiri?: boolean;
+        storefront: string;
+        lastModifiedAt: string;
+        addTracks: RemoteAppleMusicTrackSnapshot[];
+        removeEntryIds: string[];
+        allRemoteCatalogIds: string[];
+      }>(req);
+      if (!body.localPlaylistId || !body.appleMusicPlaylistId) {
+        throw new HttpError(
+          400,
+          'localPlaylistId and appleMusicPlaylistId are required.',
+        );
+      }
+      const playlist = syncCoordinator.commitAppleMusicPull({
+        ...body,
+        storefront: body.storefront || 'us',
+        addTracks: body.addTracks ?? [],
+        removeEntryIds: body.removeEntryIds ?? [],
+        allRemoteCatalogIds: body.allRemoteCatalogIds ?? [],
+      });
+      sendJson(res, 200, {
+        playlist,
+        summary: store.toSummary(store.getPlaylist(playlist.id)!),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/apple-music/commit-push') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        appleMusicPlaylistId: string;
+        globalId?: string | null;
+        appleMusicName: string;
+        externalUrl: string;
+        canEdit: boolean;
+        createdBySeiri: boolean;
+        storefront: string;
+        lastModifiedAt: string;
+        pushedCatalogIds: string[];
+      }>(req);
+      if (!body.localPlaylistId || !body.appleMusicPlaylistId) {
+        throw new HttpError(
+          400,
+          'localPlaylistId and appleMusicPlaylistId are required.',
+        );
+      }
+      const playlist = syncCoordinator.commitAppleMusicPush({
+        ...body,
+        storefront: body.storefront || 'us',
+        pushedCatalogIds: body.pushedCatalogIds ?? [],
       });
       sendJson(res, 200, {
         playlist,

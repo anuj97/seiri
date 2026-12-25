@@ -8,8 +8,10 @@ import {
 } from 'lucide-react';
 import { YouTubeIcon } from './YouTubeIcon';
 import { TidalIcon } from './TidalIcon';
+import { AppleMusicIcon } from './AppleMusicIcon';
 import { formatDuration } from '../lib/playlistUtils';
 import type { HydratedTidalTrack } from '../lib/tidalJsonApi';
+import type { HydratedAppleMusicTrack } from '../lib/appleMusicService';
 import type {
   CanonicalTrack,
   SearchTrackResult,
@@ -21,6 +23,7 @@ interface PinTrackBindingModalProps {
   spotifyConnected: boolean;
   youtubeConnected: boolean;
   tidalConnected: boolean;
+  appleMusicConnected?: boolean;
   onClose: () => void;
   onPinYouTube: (trackId: string, urlOrVideoId: string) => Promise<void>;
   onSearchSpotify?: (query: string) => Promise<SearchTracksPage>;
@@ -31,6 +34,12 @@ interface PinTrackBindingModalProps {
     trackId: string,
     match: HydratedTidalTrack,
   ) => Promise<void>;
+  onPinAppleMusicByUrlOrId?: (trackId: string, urlOrId: string) => Promise<void>;
+  onSearchAppleMusic?: (query: string) => Promise<HydratedAppleMusicTrack[]>;
+  onPinAppleMusicTrack?: (
+    trackId: string,
+    match: HydratedAppleMusicTrack,
+  ) => Promise<void>;
 }
 
 export function PinTrackBindingModal({
@@ -38,6 +47,7 @@ export function PinTrackBindingModal({
   spotifyConnected,
   youtubeConnected,
   tidalConnected,
+  appleMusicConnected = false,
   onClose,
   onPinYouTube,
   onSearchSpotify,
@@ -45,6 +55,9 @@ export function PinTrackBindingModal({
   onPinTidalByUrlOrId,
   onSearchTidal,
   onPinTidalTrack,
+  onPinAppleMusicByUrlOrId,
+  onSearchAppleMusic,
+  onPinAppleMusicTrack,
 }: PinTrackBindingModalProps) {
   const [ytInput, setYtInput] = useState('');
   const [isPinningYt, setIsPinningYt] = useState(false);
@@ -62,6 +75,14 @@ export function PinTrackBindingModal({
   const [tdResults, setTdResults] = useState<HydratedTidalTrack[]>([]);
   const [isSearchingTd, setIsSearchingTd] = useState(false);
   const [pinningTdId, setPinningTdId] = useState<string | null>(null);
+
+  const [amInput, setAmInput] = useState('');
+  const [isPinningAmUrl, setIsPinningAmUrl] = useState(false);
+  const [amError, setAmError] = useState<string | null>(null);
+  const [amQuery, setAmQuery] = useState('');
+  const [amResults, setAmResults] = useState<HydratedAppleMusicTrack[]>([]);
+  const [isSearchingAm, setIsSearchingAm] = useState(false);
+  const [pinningAmId, setPinningAmId] = useState<string | null>(null);
 
   if (!track) return null;
 
@@ -153,6 +174,60 @@ export function PinTrackBindingModal({
       );
     } finally {
       setPinningTdId(null);
+    }
+  };
+
+  const handlePinAppleMusicUrl = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!onPinAppleMusicByUrlOrId || !amInput.trim() || isPinningAmUrl) return;
+    setIsPinningAmUrl(true);
+    setAmError(null);
+    try {
+      await onPinAppleMusicByUrlOrId(track.id, amInput.trim());
+      setAmInput('');
+    } catch (err) {
+      setAmError(
+        err instanceof Error ? err.message : 'Failed to pin Apple Music track.',
+      );
+    } finally {
+      setIsPinningAmUrl(false);
+    }
+  };
+
+  const handleSearchAppleMusic = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!onSearchAppleMusic) return;
+    const q = (amQuery.trim() || `${track.title} ${track.artists[0] ?? ''}`).trim();
+    if (!q) return;
+    setIsSearchingAm(true);
+    setAmError(null);
+    try {
+      const items = await onSearchAppleMusic(q);
+      setAmResults(items);
+    } catch (err) {
+      setAmError(
+        err instanceof Error
+          ? err.message
+          : 'Apple Music catalog search failed.',
+      );
+    } finally {
+      setIsSearchingAm(false);
+    }
+  };
+
+  const handlePinAppleMusicMatch = async (match: HydratedAppleMusicTrack) => {
+    if (!onPinAppleMusicTrack) return;
+    setPinningAmId(match.catalogId);
+    setAmError(null);
+    try {
+      await onPinAppleMusicTrack(track.id, match);
+      setAmResults([]);
+    } catch (err) {
+      setAmError(
+        err instanceof Error ? err.message : 'Failed to pin Apple Music track.',
+      );
+    } finally {
+      setPinningAmId(null);
     }
   };
 
@@ -463,6 +538,135 @@ export function PinTrackBindingModal({
                       disabled={pinningTdId === res.id}
                       onClick={() => void handlePinTidalMatch(res)}
                       className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-400 text-cyan-300 hover:text-zinc-950 font-medium transition-colors cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      Pin
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Apple Music Binding */}
+          <div className="rounded-xl bg-[#0b0d10] border border-white/[0.08] p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#ff5c70]">
+                <AppleMusicIcon className="w-4 h-4" />
+                Apple Music
+              </span>
+              {track.appleMusic?.externalUrl ? (
+                <a
+                  href={track.appleMusic.externalUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[11px] text-zinc-300 hover:text-white inline-flex items-center gap-1"
+                >
+                  Open in Apple Music
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              ) : (
+                <span className="text-[11px] text-zinc-500">Not linked</span>
+              )}
+            </div>
+
+            {track.appleMusic && (
+              <div className="text-xs text-zinc-300 bg-white/[0.03] rounded-lg px-3 py-2 border border-white/[0.06]">
+                <p className="font-medium text-white truncate">
+                  {track.appleMusic.title}
+                </p>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  {track.appleMusic.artists.join(', ')} ·{' '}
+                  {formatDuration(track.appleMusic.durationMs)} · ID{' '}
+                  <span className="font-mono">
+                    {track.appleMusic.catalogId}
+                  </span>
+                  {track.appleMusic.isrc
+                    ? ` · ISRC ${track.appleMusic.isrc}`
+                    : ''}
+                </p>
+              </div>
+            )}
+
+            <form onSubmit={handlePinAppleMusicUrl} className="space-y-2">
+              <label className="block text-[11px] text-zinc-400">
+                Pin an Apple Music song URL or numeric catalog ID
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={amInput}
+                  onChange={(e) => setAmInput(e.target.value)}
+                  placeholder="https://music.apple.com/us/song/.../1234567890"
+                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-[#fa233b]/60 focus:outline-none text-xs font-mono text-white placeholder:text-zinc-600"
+                />
+                <button
+                  type="submit"
+                  disabled={!amInput.trim() || isPinningAmUrl}
+                  className="px-3 py-2 rounded-lg bg-[#fa233b] hover:bg-[#ff3b52] disabled:bg-zinc-800 disabled:text-zinc-500 text-white text-xs font-semibold cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {isPinningAmUrl ? 'Pinning…' : 'Pin ID'}
+                </button>
+              </div>
+            </form>
+
+            <form onSubmit={handleSearchAppleMusic} className="space-y-2">
+              <label className="block text-[11px] text-zinc-400">
+                Or search official Apple Music catalog
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={amQuery}
+                  onChange={(e) => setAmQuery(e.target.value)}
+                  placeholder={`${track.title} ${track.artists[0] ?? ''}`.trim()}
+                  disabled={!appleMusicConnected}
+                  className="flex-1 px-3 py-2 rounded-lg bg-[#141820] border border-white/10 focus:border-[#fa233b]/60 focus:outline-none text-xs text-white placeholder:text-zinc-500 disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={!appleMusicConnected || isSearchingAm}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-[#fa233b] hover:bg-[#ff3b52] disabled:bg-zinc-800 disabled:text-zinc-500 text-white text-xs font-semibold cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {isSearchingAm ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5" />
+                  )}
+                  Search
+                </button>
+              </div>
+              {!appleMusicConnected && (
+                <p className="text-[11px] text-zinc-500">
+                  Connect Apple Music to search the official catalog or verify
+                  track metadata automatically.
+                </p>
+              )}
+              {amError && <p className="text-[11px] text-rose-300">{amError}</p>}
+            </form>
+
+            {amResults.length > 0 && (
+              <div className="space-y-1 max-h-44 overflow-y-auto pt-1">
+                {amResults.map((res) => (
+                  <div
+                    key={res.catalogId}
+                    className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white/[0.03] hover:bg-white/[0.06] text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-white truncate">
+                        {res.title}
+                      </p>
+                      <p className="text-[11px] text-zinc-400 truncate">
+                        {res.artists.join(', ')} ·{' '}
+                        {formatDuration(res.durationMs)}
+                        {res.isrc ? ` · ${res.isrc}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={pinningAmId === res.catalogId}
+                      onClick={() => void handlePinAppleMusicMatch(res)}
+                      className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#fa233b]/15 hover:bg-[#fa233b] text-[#ff5c70] hover:text-white font-medium transition-colors cursor-pointer"
                     >
                       <Check className="w-3 h-3" />
                       Pin

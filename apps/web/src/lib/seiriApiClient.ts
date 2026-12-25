@@ -1,4 +1,5 @@
 import type {
+  AppleMusicSyncPlan,
   CanonicalTrack,
   CanonicalTrackInput,
   CreateLocalPlaylistInput,
@@ -6,6 +7,7 @@ import type {
   LocalPlaylistSummary,
   PublicPlaylistView,
   QuotaStatus,
+  RemoteAppleMusicTrackSnapshot,
   RemoteSpotifyTrackSnapshot,
   RemoteTidalTrackSnapshot,
   SpotifySyncPlan,
@@ -590,6 +592,119 @@ export const seiriApi = {
     pushedTrackIds: string[];
   }): Promise<{ playlist: HydratedLocalPlaylist; summary: LocalPlaylistSummary }> {
     return apiRequest('/api/sync/tidal/commit-push', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  // ---- Apple Music ----
+  async getAppleMusicDeveloperToken(): Promise<{
+    configured: boolean;
+    developerToken: string | null;
+    expiresAt: string | null;
+  }> {
+    return apiRequest('/api/apple-music/developer-token');
+  },
+
+  async importAppleMusicPlaylist(params: {
+    appleMusicPlaylistId: string;
+    globalId?: string | null;
+    name: string;
+    description: string;
+    canEdit: boolean;
+    createdBySeiri?: boolean;
+    isPublic?: boolean;
+    storefront: string;
+    lastModifiedAt: string;
+    coverImageUrl: string | null;
+    externalUrl: string;
+    tracks: RemoteAppleMusicTrackSnapshot[];
+    linkToLocalPlaylistId?: string;
+  }): Promise<{
+    playlist: HydratedLocalPlaylist;
+    summary: LocalPlaylistSummary;
+    crossLinkedCount: number;
+  }> {
+    return apiRequest('/api/library/import/apple-music', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async pinAppleMusicToTrack(params: {
+    trackId: string;
+    catalogId: string;
+    libraryId?: string | null;
+    storefront?: string;
+    title?: string;
+    artists?: string[];
+    album?: string;
+    durationMs?: number;
+    isrc?: string | null;
+    artworkUrl?: string | null;
+    externalUrl?: string;
+    matchedBy?: TrackBindingSource;
+    confidence?: number;
+  }): Promise<CanonicalTrack> {
+    const res = await apiRequest<{ track: CanonicalTrack }>(
+      '/api/library/tracks/pin-apple-music',
+      {
+        method: 'POST',
+        body: JSON.stringify(params),
+      },
+    );
+    return res.track;
+  },
+
+  async planAppleMusicSync(params: {
+    localPlaylistId: string;
+    direction: 'push' | 'pull';
+    appleMusicPlaylistId: string | null;
+    appleMusicPlaylistName: string | null;
+    canEditTarget?: boolean;
+    createdBySeiri?: boolean;
+    storefront?: string;
+    remoteTracks: RemoteAppleMusicTrackSnapshot[];
+  }): Promise<AppleMusicSyncPlan> {
+    return apiRequest('/api/sync/apple-music/plan', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async commitAppleMusicPull(params: {
+    localPlaylistId: string;
+    appleMusicPlaylistId: string;
+    globalId?: string | null;
+    appleMusicName: string;
+    externalUrl: string;
+    canEdit: boolean;
+    createdBySeiri?: boolean;
+    storefront: string;
+    lastModifiedAt: string;
+    addTracks: RemoteAppleMusicTrackSnapshot[];
+    removeEntryIds: string[];
+    allRemoteCatalogIds: string[];
+  }): Promise<{ playlist: HydratedLocalPlaylist; summary: LocalPlaylistSummary }> {
+    return apiRequest('/api/sync/apple-music/commit-pull', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async commitAppleMusicPush(params: {
+    localPlaylistId: string;
+    appleMusicPlaylistId: string;
+    globalId?: string | null;
+    appleMusicName: string;
+    externalUrl: string;
+    canEdit: boolean;
+    createdBySeiri: boolean;
+    storefront: string;
+    lastModifiedAt: string;
+    pushedCatalogIds: string[];
+  }): Promise<{ playlist: HydratedLocalPlaylist; summary: LocalPlaylistSummary }> {
+    return apiRequest('/api/sync/apple-music/commit-push', {
       method: 'POST',
       body: JSON.stringify(params),
     });

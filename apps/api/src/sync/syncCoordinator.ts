@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
 import type {
+  AppleMusicFreshCopyReason,
+  AppleMusicSyncPlan,
   CanonicalTrack,
   CanonicalTrackInput,
   CrossLinkMatch,
   HydratedLocalPlaylist,
   LocalPlaylistEntry,
+  RemoteAppleMusicTrackSnapshot,
   RemoteSpotifyTrackSnapshot,
   RemoteTidalTrackSnapshot,
   SpotifySyncPlan,
@@ -1662,6 +1665,487 @@ export class SyncCoordinator {
       name: params.tidalName,
       externalUrl: params.externalUrl,
       accessType: params.accessType,
+      lastSyncedRevision: playlist.revision,
+      lastSyncedModifiedAt: params.lastModifiedAt,
+      lastSyncedTrackIds: syncedTrackIds,
+      lastSyncedAt: new Date().toISOString(),
+    });
+
+    return this.store.hydratePlaylist(params.localPlaylistId)!;
+  }
+
+  // ---- Apple Music Import, Sync Planning & Commit (Browser holds official MusicKit JS v3) ----
+
+  importAppleMusicPlaylist(params: {
+    appleMusicPlaylistId: string;
+    globalId?: string | null;
+    name: string;
+    description: string;
+    canEdit: boolean;
+    createdBySeiri?: boolean;
+    isPublic?: boolean;
+    storefront: string;
+    lastModifiedAt: string;
+    coverImageUrl: string | null;
+    externalUrl: string;
+    tracks: RemoteAppleMusicTrackSnapshot[];
+    linkToLocalPlaylistId?: string;
+  }): {
+    playlist: HydratedLocalPlaylist;
+    crossLinkedCount: number;
+  } {
+    const now = new Date().toISOString();
+    const storefront = params.storefront.trim().toLowerCase() || 'us';
+
+    // Case A: Link existing Apple Music playlist to an existing Seiri playlist
+    if (params.linkToLocalPlaylistId) {
+      const hydrated = this.store.hydratePlaylist(params.linkToLocalPlaylistId);
+      if (!hydrated) {
+        throw new Error(
+          `Local playlist not found: ${params.linkToLocalPlaylistId}`,
+        );
+      }
+
+      const localTracks = hydrated.hydratedItems.map((entry) => entry.track);
+      const localByIsrc = new Map<string, CanonicalTrack>();
+      for (const track of localTracks) {
+        if (track.isrc) {
+          localByIsrc.set(track.isrc.toUpperCase(), track);
+        }
+      }
+
+      let crossLinkedCount = 0;
+      for (const remote of params.tracks) {
+        let matched: CanonicalTrack | null =
+          this.store.findTrackByAppleMusicCatalogId(remote.catalogId);
+        let confidence = 0;
+
+        if (!matched && remote.isrc) {
+          matched =
+            localByIsrc.get(remote.isrc.toUpperCase()) ??
+            this.store.findTrackByIsrc(remote.isrc);
+          if (matched) confidence = 1;
+        }
+        if (!matched && remote.artists[0]) {
+          const candidate = this.store.findTrackByTitleAndArtist(
+            remote.title,
+            remote.artists[0],
+          );
+          if (candidate) {
+            const durationOk =
+              !remote.durationMs ||
+              !candidate.durationMs ||
+              Math.abs(remote.durationMs - candidate.durationMs) <= 8_000;
+            if (durationOk) {
+              matched = candidate;
+              confidence = 0.9;
+            }
+          }
+        }
+
+        if (matched && !matched.appleMusic && confidence > 0) {
+          this.store.bindAppleMusicToTrack(
+            matched.id,
+            {
+              catalogId: remote.catalogId,
+              libraryId: remote.libraryId ?? null,
+              storefront,
+              title: remote.title,
+              artists: remote.artists,
+              album: remote.album,
+              durationMs: remote.durationMs,
+              isrc: remote.isrc,
+              artworkUrl: remote.artworkUrl,
+              externalUrl: remote.externalUrl,
+              matchedBy: 'cross-link',
+              confidence,
+            },
+            {
+              isrc: remote.isrc,
+              album: remote.album,
+              artworkUrl: remote.artworkUrl,
+              durationMs: remote.durationMs,
+            },
+          );
+          crossLinkedCount += 1;
+        }
+      }
+
+      const matchedRemoteTrackIds = params.tracks
+        .map((item) => this.store.findTrackByAppleMusicCatalogId(item.catalogId)?.id)
+        .filter((id): id is string => Boolean(id));
+
+      this.store.setAppleMusicLink(params.linkToLocalPlaylistId, {
+        playlistId: params.appleMusicPlaylistId,
+        globalId: params.globalId ?? null,
+        name: params.name,
+        externalUrl: params.externalUrl,
+        canEdit: params.canEdit,
+        createdBySeiri: Boolean(params.createdBySeiri),
+        storefront,
+        lastSyncedRevision: 0,
+        lastSyncedModifiedAt: params.lastModifiedAt,
+        lastSyncedTrackIds: matchedRemoteTrackIds,
+        lastSyncedAt: now,
+      });
+
+      const refreshed = this.store.hydratePlaylist(
+        params.linkToLocalPlaylistId,
+      );
+      if (!refreshed) throw new Error('Could not reload local playlist.');
+      return { playlist: refreshed, crossLinkedCount };
+    }
+
+    // Case B: Import Apple Music playlist as a new (or already linked) Seiri playlist
+    const upsertedEntries: LocalPlaylistEntry[] = params.tracks.map((track) => {
+      const canonical = this.store.upsertTrack({
+        title: track.title,
+        artists: track.artists,
+        album: track.album,
+        durationMs: track.durationMs,
+        artworkUrl: track.artworkUrl,
+        explicit: track.explicit,
+        isrc: track.isrc,
+        releaseDate: track.releaseDate,
+        appleMusic: {
+          catalogId: track.catalogId,
+          libraryId: track.libraryId ?? null,
+          storefront,
+          title: track.title,
+          artists: track.artists,
+          album: track.album,
+          durationMs: track.durationMs,
+          isrc: track.isrc,
+          artworkUrl: track.artworkUrl,
+          externalUrl: track.externalUrl,
+          matchedBy: 'native',
+          confidence: 1,
+        },
+      });
+      return {
+        entryId: `ent_${crypto.randomUUID()}`,
+        trackId: canonical.id,
+        addedAt: track.addedAt || now,
+      };
+    });
+
+    const existingByLink = this.store.findPlaylistByAppleMusicId(
+      params.appleMusicPlaylistId,
+    );
+    let playlistId: string;
+
+    if (!existingByLink) {
+      const created = this.store.createPlaylist({
+        name: params.name,
+        description: params.description,
+        visibility: params.isPublic ? 'public' : 'private',
+        coverImageUrl: params.coverImageUrl,
+      });
+      playlistId = created.id;
+      this.store.replacePlaylistEntries(playlistId, upsertedEntries, false);
+    } else {
+      playlistId = existingByLink.id;
+      this.store.replacePlaylistEntries(playlistId, upsertedEntries, true);
+    }
+
+    const updatedPlaylist = this.store.getPlaylist(playlistId);
+    const revision = updatedPlaylist?.revision ?? 1;
+
+    this.store.setAppleMusicLink(playlistId, {
+      playlistId: params.appleMusicPlaylistId,
+      globalId: params.globalId ?? null,
+      name: params.name,
+      externalUrl: params.externalUrl,
+      canEdit: params.canEdit,
+      createdBySeiri: Boolean(params.createdBySeiri),
+      storefront,
+      lastSyncedRevision: revision,
+      lastSyncedModifiedAt: params.lastModifiedAt,
+      lastSyncedTrackIds: upsertedEntries.map((e) => e.trackId),
+      lastSyncedAt: now,
+    });
+
+    const hydrated = this.store.hydratePlaylist(playlistId);
+    if (!hydrated) {
+      throw new Error('Failed to load imported Apple Music playlist.');
+    }
+    return { playlist: hydrated, crossLinkedCount: 0 };
+  }
+
+  planAppleMusicSync(params: {
+    localPlaylistId: string;
+    direction: 'push' | 'pull';
+    appleMusicPlaylistId: string | null;
+    appleMusicPlaylistName: string | null;
+    canEditTarget?: boolean;
+    createdBySeiri?: boolean;
+    storefront?: string;
+    remoteTracks: RemoteAppleMusicTrackSnapshot[];
+  }): AppleMusicSyncPlan {
+    const hydrated = this.store.hydratePlaylist(params.localPlaylistId);
+    if (!hydrated) {
+      throw new Error(`Local playlist not found: ${params.localPlaylistId}`);
+    }
+
+    const storefront =
+      params.storefront?.trim().toLowerCase() ||
+      hydrated.links.appleMusic?.storefront ||
+      'us';
+
+    const crossLinkedMatches: CrossLinkMatch[] = [];
+    const remoteItems: DiffRemoteItem[] = params.remoteTracks.map(
+      (track, idx) => {
+        let resolved: CanonicalTrack | null =
+          this.store.findTrackByAppleMusicCatalogId(track.catalogId);
+        let matchedConfidence = 0;
+
+        if (!resolved && track.isrc) {
+          resolved = this.store.findTrackByIsrc(track.isrc);
+          if (resolved) matchedConfidence = 1;
+        }
+        if (!resolved && track.artists[0]) {
+          const candidate = this.store.findTrackByTitleAndArtist(
+            track.title,
+            track.artists[0],
+          );
+          if (candidate) {
+            const durationOk =
+              !track.durationMs ||
+              !candidate.durationMs ||
+              Math.abs(track.durationMs - candidate.durationMs) <= 8_000;
+            if (durationOk) {
+              resolved = candidate;
+              matchedConfidence = 0.9;
+            }
+          }
+        }
+
+        if (resolved && !resolved.appleMusic && matchedConfidence > 0) {
+          resolved = this.store.bindAppleMusicToTrack(
+            resolved.id,
+            {
+              catalogId: track.catalogId,
+              libraryId: track.libraryId ?? null,
+              storefront,
+              title: track.title,
+              artists: track.artists,
+              album: track.album,
+              durationMs: track.durationMs,
+              isrc: track.isrc,
+              artworkUrl: track.artworkUrl,
+              externalUrl: track.externalUrl,
+              matchedBy: 'cross-link',
+              confidence: matchedConfidence,
+            },
+            {
+              isrc: track.isrc,
+              album: track.album,
+              artworkUrl: track.artworkUrl,
+              durationMs: track.durationMs,
+            },
+          );
+          if (resolved) {
+            crossLinkedMatches.push({
+              trackId: resolved.id,
+              remoteTrackId: track.catalogId,
+              remoteTitle: track.title,
+              score: matchedConfidence,
+            });
+          }
+        }
+
+        return {
+          remoteItemId: track.libraryId || `${idx}:${track.catalogId}`,
+          remoteTrackId: track.catalogId,
+          resolvedTrackId: resolved?.id ?? null,
+          title: track.title,
+          subtitle: track.artists.join(', '),
+          durationMs: track.durationMs,
+        };
+      },
+    );
+
+    const freshHydrated = this.store.hydratePlaylist(params.localPlaylistId)!;
+    const existingLink =
+      freshHydrated.links.appleMusic?.playlistId === params.appleMusicPlaylistId
+        ? freshHydrated.links.appleMusic
+        : null;
+    const baseline = existingLink?.lastSyncedTrackIds ?? null;
+
+    const diff = computeThreeWayDiff({
+      localEntries: freshHydrated.hydratedItems.map((entry) => ({
+        entryId: entry.entryId,
+        trackId: entry.trackId,
+        track: entry.track,
+      })),
+      remoteItems,
+      lastSyncedTrackIds: baseline,
+      crossLinkedMatches,
+    });
+
+    const unmappedLocalTracks: CanonicalTrack[] = [];
+    const resolvedLocalCatalogIds: Record<string, string> = {};
+    const seenUnmapped = new Set<string>();
+
+    for (const entry of freshHydrated.hydratedItems) {
+      if (entry.track.appleMusic?.catalogId) {
+        resolvedLocalCatalogIds[entry.trackId] =
+          entry.track.appleMusic.catalogId;
+      } else if (!seenUnmapped.has(entry.trackId)) {
+        seenUnmapped.add(entry.trackId);
+        unmappedLocalTracks.push(entry.track);
+      }
+    }
+
+    const createNewPlaylist = !params.appleMusicPlaylistId;
+    const isTargetEditable =
+      createNewPlaylist ||
+      Boolean(
+        (params.canEditTarget ?? existingLink?.canEdit ?? false) &&
+          (params.createdBySeiri ?? existingLink?.createdBySeiri ?? false),
+      );
+
+    let freshCopyReason: AppleMusicFreshCopyReason | undefined;
+    if (params.direction === 'push' && !createNewPlaylist) {
+      if (!isTargetEditable) {
+        freshCopyReason = 'not-editable';
+      } else if (diff.toPushRemove.length > 0) {
+        freshCopyReason = 'has-removals';
+      } else if (diff.orderDiffers) {
+        freshCopyReason = 'order-changed';
+      }
+    }
+
+    return {
+      localPlaylistId: freshHydrated.id,
+      localPlaylistName: freshHydrated.name,
+      localRevision: freshHydrated.revision,
+      direction: params.direction,
+      appleMusicPlaylistId: params.appleMusicPlaylistId,
+      appleMusicPlaylistName: params.appleMusicPlaylistName,
+      createNewPlaylist,
+      canEditTarget: isTargetEditable,
+      requiresFreshCopy: Boolean(freshCopyReason),
+      ...(freshCopyReason ? { freshCopyReason } : {}),
+      diff,
+      unmappedLocalTracks,
+      resolvedLocalCatalogIds,
+    };
+  }
+
+  commitAppleMusicPull(params: {
+    localPlaylistId: string;
+    appleMusicPlaylistId: string;
+    globalId?: string | null;
+    appleMusicName: string;
+    externalUrl: string;
+    canEdit: boolean;
+    createdBySeiri?: boolean;
+    storefront: string;
+    lastModifiedAt: string;
+    addTracks: RemoteAppleMusicTrackSnapshot[];
+    removeEntryIds: string[];
+    allRemoteCatalogIds: string[];
+  }): HydratedLocalPlaylist {
+    const playlist = this.store.getPlaylist(params.localPlaylistId);
+    if (!playlist) {
+      throw new Error(`Local playlist not found: ${params.localPlaylistId}`);
+    }
+
+    const storefront = params.storefront.trim().toLowerCase() || 'us';
+
+    if (params.removeEntryIds.length > 0) {
+      this.store.removeEntriesFromPlaylist(
+        params.localPlaylistId,
+        params.removeEntryIds,
+      );
+    }
+
+    if (params.addTracks.length > 0) {
+      const inputs: CanonicalTrackInput[] = params.addTracks.map((track) => ({
+        title: track.title,
+        artists: track.artists,
+        album: track.album,
+        durationMs: track.durationMs,
+        artworkUrl: track.artworkUrl,
+        explicit: track.explicit,
+        isrc: track.isrc,
+        releaseDate: track.releaseDate,
+        appleMusic: {
+          catalogId: track.catalogId,
+          libraryId: track.libraryId ?? null,
+          storefront,
+          title: track.title,
+          artists: track.artists,
+          album: track.album,
+          durationMs: track.durationMs,
+          isrc: track.isrc,
+          artworkUrl: track.artworkUrl,
+          externalUrl: track.externalUrl,
+          matchedBy: 'native',
+          confidence: 1,
+        },
+      }));
+      this.store.addTracksToPlaylist(params.localPlaylistId, inputs);
+    }
+
+    const fresh = this.store.getPlaylist(params.localPlaylistId)!;
+    const syncedTrackIds = params.allRemoteCatalogIds
+      .map((id) => this.store.findTrackByAppleMusicCatalogId(id)?.id)
+      .filter((id): id is string => Boolean(id));
+
+    this.store.setAppleMusicLink(params.localPlaylistId, {
+      playlistId: params.appleMusicPlaylistId,
+      globalId: params.globalId ?? null,
+      name: params.appleMusicName,
+      externalUrl: params.externalUrl,
+      canEdit: params.canEdit,
+      createdBySeiri: Boolean(
+        params.createdBySeiri ??
+          (playlist.links.appleMusic?.playlistId === params.appleMusicPlaylistId
+            ? playlist.links.appleMusic.createdBySeiri
+            : false),
+      ),
+      storefront,
+      lastSyncedRevision: fresh.revision,
+      lastSyncedModifiedAt: params.lastModifiedAt,
+      lastSyncedTrackIds: syncedTrackIds,
+      lastSyncedAt: new Date().toISOString(),
+    });
+
+    return this.store.hydratePlaylist(params.localPlaylistId)!;
+  }
+
+  commitAppleMusicPush(params: {
+    localPlaylistId: string;
+    appleMusicPlaylistId: string;
+    globalId?: string | null;
+    appleMusicName: string;
+    externalUrl: string;
+    canEdit: boolean;
+    createdBySeiri: boolean;
+    storefront: string;
+    lastModifiedAt: string;
+    pushedCatalogIds: string[];
+  }): HydratedLocalPlaylist {
+    const playlist = this.store.getPlaylist(params.localPlaylistId);
+    if (!playlist) {
+      throw new Error(`Local playlist not found: ${params.localPlaylistId}`);
+    }
+
+    const storefront = params.storefront.trim().toLowerCase() || 'us';
+    const syncedTrackIds = params.pushedCatalogIds
+      .map((id) => this.store.findTrackByAppleMusicCatalogId(id)?.id)
+      .filter((id): id is string => Boolean(id));
+
+    this.store.setAppleMusicLink(params.localPlaylistId, {
+      playlistId: params.appleMusicPlaylistId,
+      globalId: params.globalId ?? null,
+      name: params.appleMusicName,
+      externalUrl: params.externalUrl,
+      canEdit: params.canEdit,
+      createdBySeiri: params.createdBySeiri,
+      storefront,
       lastSyncedRevision: playlist.revision,
       lastSyncedModifiedAt: params.lastModifiedAt,
       lastSyncedTrackIds: syncedTrackIds,

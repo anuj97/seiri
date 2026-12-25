@@ -22,6 +22,7 @@ import {
 import type { PublicPlaylistView as PublicPlaylistData } from '../types/playlist';
 import { YouTubeIcon } from './YouTubeIcon';
 import { TidalIcon } from './TidalIcon';
+import { AppleMusicIcon } from './AppleMusicIcon';
 import { EmailSignInCard } from './EmailSignInCard';
 
 interface PublicPlaylistViewProps {
@@ -61,6 +62,7 @@ function buildPublicCsv(playlist: PublicPlaylistData): string {
     'Spotify URL',
     'YouTube URL',
     'TIDAL URL',
+    'Apple Music URL',
     'Added At',
   ];
   const rows = playlist.tracks.map((trk) => [
@@ -73,6 +75,7 @@ function buildPublicCsv(playlist: PublicPlaylistData): string {
     trk.spotifyUrl ?? '',
     trk.youtubeUrl ?? '',
     trk.tidalUrl ?? '',
+    trk.appleMusicUrl ?? '',
     trk.addedAt,
   ]);
   return [header, ...rows]
@@ -359,6 +362,18 @@ export function PublicPlaylistView({
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 )}
+                {playlist.externalLinks.appleMusicUrl && (
+                  <a
+                    href={playlist.externalLinks.appleMusicUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#fa233b]/12 hover:bg-[#fa233b]/22 border border-[#fa233b]/35 text-[11px] font-semibold text-[#ff5c70]"
+                  >
+                    <AppleMusicIcon className="w-3.5 h-3.5" />
+                    Apple Music
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
               </div>
             </div>
           </section>
@@ -495,6 +510,17 @@ export function PublicPlaylistView({
                           className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-cyan-500/12 hover:bg-cyan-500/25 text-cyan-200"
                         >
                           TD
+                        </a>
+                      )}
+                      {trk.appleMusicUrl && (
+                        <a
+                          href={trk.appleMusicUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Open in Apple Music"
+                          className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-[#fa233b]/15 hover:bg-[#fa233b]/25 text-[#ff5c70]"
+                        >
+                          AM
                         </a>
                       )}
                     </div>

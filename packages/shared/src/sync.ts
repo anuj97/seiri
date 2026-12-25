@@ -4,7 +4,7 @@ import type {
   YouTubePrivacyStatus,
 } from './localLibrary.js';
 
-export type SyncProvider = 'spotify' | 'youtube' | 'tidal';
+export type SyncProvider = 'spotify' | 'youtube' | 'tidal' | 'apple-music';
 export type SyncDirection = 'push' | 'pull';
 export type MatchConfidenceTier = 'exact' | 'high' | 'medium' | 'low' | 'unmatched';
 
@@ -262,6 +262,76 @@ export interface TidalSyncPlan {
   diff: ThreeWayDiffSummary;
   unmappedLocalTracks: CanonicalTrack[];
   resolvedLocalTidalIds: Record<string, string>;
+}
+
+export interface AppleMusicUserProfile {
+  storefront: string;
+  displayName: string;
+}
+
+export interface AppleMusicPlaylistSummary {
+  id: string;
+  globalId: string | null;
+  name: string;
+  description: string;
+  canEdit: boolean;
+  isPublic: boolean;
+  itemCount: number;
+  coverImageUrl: string | null;
+  lastModifiedAt: string;
+  externalUrl: string;
+}
+
+export interface RemoteAppleMusicTrackSnapshot {
+  catalogId: string;
+  libraryId?: string | null;
+  title: string;
+  artists: string[];
+  album: string;
+  durationMs: number;
+  artworkUrl: string | null;
+  explicit: boolean;
+  isrc: string | null;
+  releaseDate: string | null;
+  addedAt: string;
+  externalUrl: string;
+}
+
+export interface AppleMusicMatchCandidate {
+  catalogId: string;
+  title: string;
+  artists: string[];
+  album: string;
+  durationMs: number;
+  artworkUrl: string | null;
+  externalUrl: string;
+  isrc: string | null;
+  explicit: boolean;
+  releaseDate: string | null;
+  score: number;
+  confidence: MatchConfidenceTier;
+  reasons: string[];
+}
+
+export type AppleMusicFreshCopyReason =
+  | 'not-editable'
+  | 'has-removals'
+  | 'order-changed';
+
+export interface AppleMusicSyncPlan {
+  localPlaylistId: string;
+  localPlaylistName: string;
+  localRevision: number;
+  direction: SyncDirection;
+  appleMusicPlaylistId: string | null;
+  appleMusicPlaylistName: string | null;
+  createNewPlaylist: boolean;
+  canEditTarget: boolean;
+  requiresFreshCopy: boolean;
+  freshCopyReason?: AppleMusicFreshCopyReason;
+  diff: ThreeWayDiffSummary;
+  unmappedLocalTracks: CanonicalTrack[];
+  resolvedLocalCatalogIds: Record<string, string>;
 }
 
 export interface SyncJobEvent {

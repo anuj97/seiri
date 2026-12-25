@@ -10,13 +10,20 @@ import {
 } from 'lucide-react';
 import { YouTubeIcon } from './YouTubeIcon';
 import { TidalIcon } from './TidalIcon';
+import { AppleMusicIcon } from './AppleMusicIcon';
 import type {
   LocalPlaylistSummary,
   ProviderSyncState,
   SyncProvider,
 } from '../types/playlist';
 
-type LocalSidebarFilter = 'all' | 'spotify' | 'youtube' | 'tidal' | 'unsynced';
+type LocalSidebarFilter =
+  | 'all'
+  | 'spotify'
+  | 'youtube'
+  | 'tidal'
+  | 'apple-music'
+  | 'unsynced';
 
 interface PlaylistSidebarProps {
   playlists: LocalPlaylistSummary[];
@@ -29,6 +36,7 @@ interface PlaylistSidebarProps {
   onImportSpotify: () => void;
   onImportYouTube: () => void;
   onImportTidal: () => void;
+  onImportAppleMusic?: () => void;
 }
 
 const FILTER_TABS: Array<{ id: LocalSidebarFilter; label: string }> = [
@@ -36,6 +44,7 @@ const FILTER_TABS: Array<{ id: LocalSidebarFilter; label: string }> = [
   { id: 'spotify', label: 'SP' },
   { id: 'youtube', label: 'YT' },
   { id: 'tidal', label: 'TD' },
+  { id: 'apple-music', label: 'AM' },
   { id: 'unsynced', label: 'Pending' },
 ];
 
@@ -56,6 +65,9 @@ function syncBadgeClasses(
     if (provider === 'tidal') {
       return 'bg-cyan-500/15 text-cyan-300 border-cyan-400/30';
     }
+    if (provider === 'apple-music') {
+      return 'bg-[#fa233b]/15 text-[#ff5c70] border-[#fa233b]/35';
+    }
     return 'bg-rose-500/15 text-rose-300 border-rose-400/30';
   }
   return 'bg-white/[0.04] text-zinc-500 border-white/[0.06]';
@@ -72,6 +84,7 @@ export function PlaylistSidebar({
   onImportSpotify,
   onImportYouTube,
   onImportTidal,
+  onImportAppleMusic,
 }: PlaylistSidebarProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<LocalSidebarFilter>('all');
@@ -82,11 +95,14 @@ export function PlaylistSidebar({
       spotify: playlists.filter((p) => Boolean(p.links.spotify)).length,
       youtube: playlists.filter((p) => Boolean(p.links.youtube)).length,
       tidal: playlists.filter((p) => Boolean(p.links.tidal)).length,
+      'apple-music': playlists.filter((p) => Boolean(p.links.appleMusic))
+        .length,
       unsynced: playlists.filter(
         (p) =>
           p.spotifySyncState === 'local-ahead' ||
           p.youtubeSyncState === 'local-ahead' ||
           p.tidalSyncState === 'local-ahead' ||
+          p.appleMusicSyncState === 'local-ahead' ||
           p.hasPausedCheckpoint,
       ).length,
     }),
@@ -99,11 +115,13 @@ export function PlaylistSidebar({
       if (filter === 'spotify' && !pl.links.spotify) return false;
       if (filter === 'youtube' && !pl.links.youtube) return false;
       if (filter === 'tidal' && !pl.links.tidal) return false;
+      if (filter === 'apple-music' && !pl.links.appleMusic) return false;
       if (
         filter === 'unsynced' &&
         pl.spotifySyncState !== 'local-ahead' &&
         pl.youtubeSyncState !== 'local-ahead' &&
         pl.tidalSyncState !== 'local-ahead' &&
+        pl.appleMusicSyncState !== 'local-ahead' &&
         !pl.hasPausedCheckpoint
       ) {
         return false;
@@ -149,7 +167,7 @@ export function PlaylistSidebar({
         </div>
 
         {/* Import Quick Triggers */}
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={onImportSpotify}
@@ -177,6 +195,17 @@ export function PlaylistSidebar({
             <TidalIcon className="w-3.5 h-3.5 shrink-0" />
             TIDAL
           </button>
+          {onImportAppleMusic && (
+            <button
+              type="button"
+              onClick={onImportAppleMusic}
+              title="Import or link playlists from Apple Music"
+              className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-[#fa233b]/10 hover:bg-[#fa233b]/20 border border-[#fa233b]/30 text-[11px] font-medium text-[#ff5c70] transition-colors cursor-pointer"
+            >
+              <AppleMusicIcon className="w-3.5 h-3.5 shrink-0" />
+              Apple Music
+            </button>
+          )}
         </div>
 
         {/* Search */}
@@ -202,7 +231,7 @@ export function PlaylistSidebar({
         </div>
 
         {/* Filter pills */}
-        <div className="flex items-center gap-1 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.05]">
+        <div className="flex items-center gap-0.5 bg-[#0b0d10] p-1 rounded-lg border border-white/[0.05] overflow-x-auto">
           {FILTER_TABS.map((tab) => {
             const active = filter === tab.id;
             return (
@@ -210,14 +239,14 @@ export function PlaylistSidebar({
                 key={tab.id}
                 type="button"
                 onClick={() => setFilter(tab.id)}
-                className={`flex-auto py-1 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`flex-auto py-1 px-1.5 rounded-md text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-white/12 text-white shadow-sm'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 {tab.label}
-                <span className="ml-1 text-[10px] opacity-60 tabular-nums">
+                <span className="ml-0.5 text-[9px] opacity-60 tabular-nums">
                   {counts[tab.id]}
                 </span>
               </button>
@@ -253,7 +282,7 @@ export function PlaylistSidebar({
             </p>
             <p className="text-[11px] text-zinc-500 mt-1">
               {playlists.length === 0
-                ? 'Create a local playlist or import from Spotify, YouTube, or TIDAL.'
+                ? 'Create a local playlist or import from Spotify, YouTube, TIDAL, or Apple Music.'
                 : 'Try clearing your filter or search term.'}
             </p>
           </div>
@@ -351,6 +380,17 @@ export function PlaylistSidebar({
                           )}`}
                         >
                           TD
+                        </span>
+                      )}
+                      {playlist.links.appleMusic && (
+                        <span
+                          title={`Apple Music: ${playlist.appleMusicSyncState}`}
+                          className={`text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded border ${syncBadgeClasses(
+                            playlist.appleMusicSyncState,
+                            'apple-music',
+                          )}`}
+                        >
+                          AM
                         </span>
                       )}
                     </div>

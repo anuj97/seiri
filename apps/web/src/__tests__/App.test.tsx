@@ -49,6 +49,14 @@ describe('Seiri Local-First App UI', () => {
         });
       }
 
+      if (url === '/api/apple-music/developer-token') {
+        return jsonRes({
+          configured: false,
+          developerToken: null,
+          expiresAt: null,
+        });
+      }
+
       if (url === '/api/library/playlists' && method === 'GET') {
         return jsonRes({ playlists });
       }
@@ -85,6 +93,7 @@ describe('Seiri Local-First App UI', () => {
           spotifySyncState: 'unlinked',
           youtubeSyncState: 'unlinked',
           tidalSyncState: 'unlinked',
+          appleMusicSyncState: 'unlinked',
           hasPausedCheckpoint: false,
           createdAt: now,
           updatedAt: now,
@@ -155,6 +164,7 @@ describe('Seiri Local-First App UI', () => {
     expect(screen.getByText('Connect Spotify')).toBeTruthy();
     expect(screen.getByText('Connect YouTube')).toBeTruthy();
     expect(screen.getByText('Connect TIDAL')).toBeTruthy();
+    expect(screen.getByText('Connect Apple Music')).toBeTruthy();
 
     // 2. Open Connect YouTube modal and verify official OAuth callback URI
     fireEvent.click(screen.getByText('Connect YouTube'));
@@ -166,11 +176,13 @@ describe('Seiri Local-First App UI', () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByLabelText('Close YouTube connect modal'));
 
-    // 2b. Clicking Connect Spotify or Connect TIDAL never opens developer SDK setup popups
+    // 2b. Clicking Connect Spotify, TIDAL, or Apple Music never opens developer SDK setup popups
     fireEvent.click(screen.getByText('Connect Spotify'));
     expect(screen.queryByText('Connect Spotify (Official SDK)')).toBeNull();
     fireEvent.click(screen.getByText('Connect TIDAL'));
     expect(screen.queryByText('Connect TIDAL (Official SDK)')).toBeNull();
+    fireEvent.click(screen.getByText('Connect Apple Music'));
+    expect(await screen.findByText(/Apple Music isn’t configured/i)).toBeTruthy();
 
     // 3. Create a local playlist
     fireEvent.click(screen.getByText('New Local Playlist'));
@@ -182,7 +194,7 @@ describe('Seiri Local-First App UI', () => {
     );
 
     expect(await screen.findByText('Local rev #1')).toBeTruthy();
-    expect(screen.getAllByText('Push / Link')).toHaveLength(3);
+    expect(screen.getAllByText('Push / Link')).toHaveLength(4);
 
     // 4. Add a manual local track
     fireEvent.click(screen.getAllByText('Add Tracks')[0]);
