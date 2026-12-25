@@ -166,15 +166,11 @@ describe('Seiri Local-First App UI', () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByLabelText('Close YouTube connect modal'));
 
-    // 2b. Open Connect TIDAL modal and verify official PKCE callback URI
+    // 2b. Clicking Connect Spotify or Connect TIDAL never opens developer SDK setup popups
+    fireEvent.click(screen.getByText('Connect Spotify'));
+    expect(screen.queryByText('Connect Spotify (Official SDK)')).toBeNull();
     fireEvent.click(screen.getByText('Connect TIDAL'));
-    expect(
-      await screen.findByText('Connect TIDAL (Official SDK)'),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(/^https:\/\/127\.0\.0\.1:\d+\/callback\/tidal$/),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByLabelText('Close TIDAL connect modal'));
+    expect(screen.queryByText('Connect TIDAL (Official SDK)')).toBeNull();
 
     // 3. Create a local playlist
     fireEvent.click(screen.getByText('New Local Playlist'));

@@ -31,7 +31,10 @@ import {
   hasCachedSpotifySession,
   signOutSpotifySdk,
 } from './lib/spotifyClient';
-import { getStoredClientId, saveClientId } from './lib/spotifyConfig';
+import {
+  getStoredClientId,
+  isValidSpotifyClientId,
+} from './lib/spotifyConfig';
 import {
   consumeTidalOAuthErrorFromUrl,
   createTidalApiClient,
@@ -43,8 +46,8 @@ import {
 } from './lib/tidalClient';
 import {
   getStoredTidalClientId,
+  isValidTidalClientId,
   parseTidalTrackId,
-  saveTidalClientId,
 } from './lib/tidalConfig';
 import type { HydratedTidalTrack } from './lib/tidalJsonApi';
 import { TidalPlaylistService } from './lib/tidalService';
@@ -210,15 +213,11 @@ export function App() {
   const lastSelectedRef = useRef<string | null>(null);
   const loadReqIdRef = useRef(0);
 
-  // Spotify Official SDK Connection State
-  const [storedSpotifyClientId, setStoredSpotifyClientId] = useState(() =>
-    getStoredClientId(),
-  );
+  // Spotify Connection State
   const [spotifySdk, setSpotifySdk] = useState<SpotifyApi | null>(null);
   const [spotifyService, setSpotifyService] =
     useState<SpotifyPlaylistService | null>(null);
   const [spotifyUser, setSpotifyUser] = useState<UserProfile | null>(null);
-  const [spotifyError, setSpotifyError] = useState<string | null>(null);
   const [isConnectingSpotify, setIsConnectingSpotify] = useState(false);
   const [remoteSpotifyPlaylists, setRemoteSpotifyPlaylists] = useState<
     PlaylistSummary[]
@@ -234,15 +233,11 @@ export function App() {
     YouTubePlaylistSummary[]
   >([]);
 
-  // TIDAL Official SDK Connection State
-  const [storedTidalClientId, setStoredTidalClientId] = useState(() =>
-    getStoredTidalClientId(),
-  );
+  // TIDAL Connection State
   const [tidalService, setTidalService] = useState<TidalPlaylistService | null>(
     null,
   );
   const [tidalUser, setTidalUser] = useState<TidalUserProfile | null>(null);
-  const [tidalError, setTidalError] = useState<string | null>(null);
   const [isConnectingTidal, setIsConnectingTidal] = useState(false);
   const [remoteTidalPlaylists, setRemoteTidalPlaylists] = useState<
     TidalPlaylistSummary[]
@@ -250,7 +245,7 @@ export function App() {
 
   // Modals & Drawers
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [connectModal, setConnectModal] = useState<SyncProvider | null>(null);
+  const [connectModal, setConnectModal] = useState<'youtube' | null>(null);
   const [importModal, setImportModal] = useState<SyncProvider | null>(null);
   const [isLoadingRemoteList, setIsLoadingRemoteList] = useState(false);
   const [importingId, setImportingId] = useState<string | null>(null);
@@ -623,12 +618,13 @@ export function App() {
       const oauthError = consumeOAuthErrorFromUrl();
       if (oauthError) {
         if (active) {
-          setSpotifyError(
+          pushToast(
+            'error',
+            'Spotify sign-in failed',
             oauthError === 'access_denied'
               ? 'Spotify authorization was cancelled.'
-              : `Spotify OAuth error: ${oauthError}`,
+              : oauthError,
           );
-          pushToast('error', 'Spotify sign-in failed', oauthError);
         }
         return;
       }
@@ -655,13 +651,16 @@ export function App() {
         setSpotifySdk(sdk);
         setSpotifyService(service);
         setSpotifyUser(profile);
-        setSpotifyError(null);
       } catch (err) {
         if (!active) return;
         signOutSpotifySdk(sdk);
-        setSpotifyError(
-          err instanceof Error ? err.message : 'Spotify session expired.',
-        );
+        if (oauthCode) {
+          pushToast(
+            'error',
+            'Spotify sign-in failed',
+            err instanceof Error ? err.message : 'Spotify session expired.',
+          );
+        }
       }
     }
 
@@ -671,12 +670,13 @@ export function App() {
       const oauthError = consumeTidalOAuthErrorFromUrl();
       if (oauthError) {
         if (active) {
-          setTidalError(
+          pushToast(
+            'error',
+            'TIDAL sign-in failed',
             oauthError === 'access_denied'
               ? 'TIDAL authorization was cancelled.'
-              : `TIDAL OAuth error: ${oauthError}`,
+              : oauthError,
           );
-          pushToast('error', 'TIDAL sign-in failed', oauthError);
         }
         return;
       }
@@ -699,7 +699,6 @@ export function App() {
 
         setTidalService(service);
         setTidalUser(profile);
-        setTidalError(null);
         if (callbackQuery) {
           pushToast(
             'success',
@@ -712,7 +711,6 @@ export function App() {
         signOutTidal();
         const message =
           err instanceof Error ? err.message : 'TIDAL session expired.';
-        setTidalError(message);
         if (callbackQuery) {
           pushToast('error', 'TIDAL sign-in failed', message);
         }
@@ -736,12 +734,19 @@ export function App() {
 
   // ---- Provider Connect / Disconnect ----
 
-  const handleConnectSpotify = async (clientId: string) => {
-    setIsConnectingSpotify(true);
-    setSpotifyError(null);
-    saveClientId(clientId);
-    setStoredSpotifyClientId(clientId);
+  const handleConnectSpotify = async () => {
+    if (isConnectingSpotify) return;
+    const clientId = getStoredClientId();
+    if (!isValidSpotifyClientId(clientId)) {
+      pushToast(
+        'info',
+        'Spotify isn’t connected yet',
+        'Spotify integration is not configured on this Seiri instance yet.',
+      );
+      return;
+    }
 
+    setIsConnectingSpotify(true);
     try {
       const sdk = createSpotifySdk(clientId);
       const result = await authenticateWithSdk(sdk, 'manual-connect');
@@ -751,11 +756,12 @@ export function App() {
         setSpotifySdk(sdk);
         setSpotifyService(service);
         setSpotifyUser(profile);
-        setConnectModal(null);
         pushToast('success', 'Spotify connected', `Signed in as ${profile.display_name}.`);
       }
     } catch (err) {
-      setSpotifyError(
+      pushToast(
+        'error',
+        'Spotify connection failed',
         err instanceof Error ? err.message : 'Spotify authorization failed.',
       );
     } finally {
@@ -802,17 +808,26 @@ export function App() {
     }
   };
 
-  const handleConnectTidal = async (clientId: string) => {
-    setIsConnectingTidal(true);
-    setTidalError(null);
-    saveTidalClientId(clientId);
-    setStoredTidalClientId(clientId);
+  const handleConnectTidal = async () => {
+    if (isConnectingTidal) return;
+    const clientId = getStoredTidalClientId();
+    if (!isValidTidalClientId(clientId)) {
+      pushToast(
+        'info',
+        'TIDAL isn’t connected yet',
+        'TIDAL integration is not configured on this Seiri instance yet.',
+      );
+      return;
+    }
 
+    setIsConnectingTidal(true);
     try {
       const authUrl = await startTidalLogin(clientId);
       window.location.href = authUrl;
     } catch (err) {
-      setTidalError(
+      pushToast(
+        'error',
+        'TIDAL connection failed',
         err instanceof Error ? err.message : 'TIDAL authorization failed.',
       );
       setIsConnectingTidal(false);
@@ -835,7 +850,7 @@ export function App() {
 
   const openImportSpotify = async () => {
     if (!spotifyService) {
-      setConnectModal('spotify');
+      await handleConnectSpotify();
       return;
     }
     setImportModal('spotify');
@@ -875,7 +890,7 @@ export function App() {
 
   const openImportTidal = async () => {
     if (!tidalService || !tidalUser) {
-      setConnectModal('tidal');
+      await handleConnectTidal();
       return;
     }
     setImportModal('tidal');
@@ -1034,7 +1049,7 @@ export function App() {
 
   const handleOpenSpotifySync = async (direction: SyncDirection) => {
     if (!spotifyService || !spotifyUser) {
-      setConnectModal('spotify');
+      await handleConnectSpotify();
       return;
     }
     try {
@@ -1068,7 +1083,7 @@ export function App() {
 
   const handleOpenTidalSync = async (direction: SyncDirection) => {
     if (!tidalService || !tidalUser) {
-      setConnectModal('tidal');
+      await handleConnectTidal();
       return;
     }
     try {
@@ -1642,13 +1657,13 @@ export function App() {
           if (selectedPlaylistId) void loadActivePlaylist(selectedPlaylistId);
           void refreshYouTubeStatus();
         }}
-        onOpenConnectSpotify={() => setConnectModal('spotify')}
+        onOpenConnectSpotify={() => void handleConnectSpotify()}
         onDisconnectSpotify={handleDisconnectSpotify}
         onOpenConnectYouTube={() => {
           runWhenSignedIn(() => setConnectModal('youtube'));
         }}
         onDisconnectYouTube={() => void handleDisconnectYouTube()}
-        onOpenConnectTidal={() => setConnectModal('tidal')}
+        onOpenConnectTidal={() => void handleConnectTidal()}
         onDisconnectTidal={handleDisconnectTidal}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
       />
@@ -1842,19 +1857,11 @@ export function App() {
       {/* Modals & Drawers */}
       <ProviderConnectModal
         open={connectModal}
-        initialSpotifyClientId={storedSpotifyClientId}
-        spotifyError={spotifyError}
-        isConnectingSpotify={isConnectingSpotify}
         youtubeAuth={youtubeAuth}
         isConnectingYouTube={isConnectingYouTube}
-        initialTidalClientId={storedTidalClientId}
-        tidalError={tidalError}
-        isConnectingTidal={isConnectingTidal}
         onClose={() => setConnectModal(null)}
-        onConnectSpotify={(id) => void handleConnectSpotify(id)}
         onConnectYouTube={() => void handleConnectYouTube()}
         onRefreshYouTubeStatus={() => void refreshYouTubeStatus()}
-        onConnectTidal={(id) => void handleConnectTidal(id)}
       />
 
       <ImportPlaylistsModal
@@ -1881,11 +1888,11 @@ export function App() {
             onClose={() => setAddTracksOpen(false)}
             onConnectSpotify={() => {
               setAddTracksOpen(false);
-              setConnectModal('spotify');
+              void handleConnectSpotify();
             }}
             onConnectTidal={() => {
               setAddTracksOpen(false);
-              setConnectModal('tidal');
+              void handleConnectTidal();
             }}
             onSearchSpotify={
               spotifyService

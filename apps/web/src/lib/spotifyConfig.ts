@@ -26,12 +26,11 @@ export function getDefaultRedirectUri(): string {
   }
 
   if (typeof window !== 'undefined') {
-    const port = window.location.port || '5173';
-    const host =
-      window.location.hostname === 'localhost'
-        ? '127.0.0.1'
-        : window.location.hostname || '127.0.0.1';
-    return `https://${host}:${port}/callback`;
+    const rawHost = window.location.hostname || '127.0.0.1';
+    const isLoopback = rawHost === 'localhost' || rawHost === '127.0.0.1';
+    const host = rawHost === 'localhost' ? '127.0.0.1' : rawHost;
+    const port = window.location.port || (isLoopback ? '5173' : '');
+    return `https://${host}${port ? `:${port}` : ''}/callback`;
   }
 
   return 'https://127.0.0.1:5173/callback';
