@@ -4,17 +4,25 @@ import type {
   CanonicalTrackInput,
   CreateLocalPlaylistInput,
   HydratedLocalPlaylist,
+  HydratedTidalTrack,
   LocalPlaylistSummary,
+  PlaylistSummary,
   PublicPlaylistView,
   QuotaStatus,
   RemoteAppleMusicTrackSnapshot,
   RemoteSpotifyTrackSnapshot,
   RemoteTidalTrackSnapshot,
+  SearchTracksPage,
+  SpotifyAuthStatus,
   SpotifySyncPlan,
   SyncJobEvent,
   SyncProvider,
   TidalAccessType,
+  TidalAuthStatus,
+  TidalPlaylistSummary,
+  TidalResolveReviewItem,
   TidalSyncPlan,
+  TidalWritableAccessType,
   TrackBindingSource,
   UpdateLocalPlaylistInput,
   YouTubeAuthStatus,
@@ -320,7 +328,8 @@ export const seiriApi = {
 
   async pinTidalToTrack(params: {
     trackId: string;
-    id: string;
+    id?: string;
+    urlOrId?: string;
     title?: string;
     artists?: string[];
     album?: string;
@@ -344,15 +353,15 @@ export const seiriApi = {
   // ---- Import ----
   async importSpotifyPlaylist(params: {
     spotifyPlaylistId: string;
-    uri: string;
-    name: string;
-    description: string;
-    isPublic: boolean;
-    canEdit: boolean;
-    snapshotId: string;
-    coverImageUrl: string | null;
-    externalUrl: string;
-    tracks: RemoteSpotifyTrackSnapshot[];
+    uri?: string;
+    name?: string;
+    description?: string;
+    isPublic?: boolean;
+    canEdit?: boolean;
+    snapshotId?: string;
+    coverImageUrl?: string | null;
+    externalUrl?: string;
+    tracks?: RemoteSpotifyTrackSnapshot[];
     linkToLocalPlaylistId?: string;
   }): Promise<{ playlist: HydratedLocalPlaylist; summary: LocalPlaylistSummary }> {
     return apiRequest('/api/library/import/spotify', {
@@ -377,13 +386,13 @@ export const seiriApi = {
 
   async importTidalPlaylist(params: {
     tidalPlaylistId: string;
-    name: string;
-    description: string;
-    accessType: TidalAccessType;
-    lastModifiedAt: string;
-    coverImageUrl: string | null;
-    externalUrl: string;
-    tracks: RemoteTidalTrackSnapshot[];
+    name?: string;
+    description?: string;
+    accessType?: TidalAccessType;
+    lastModifiedAt?: string;
+    coverImageUrl?: string | null;
+    externalUrl?: string;
+    tracks?: RemoteTidalTrackSnapshot[];
     linkToLocalPlaylistId?: string;
   }): Promise<{
     playlist: HydratedLocalPlaylist;
@@ -394,6 +403,62 @@ export const seiriApi = {
       method: 'POST',
       body: JSON.stringify(params),
     });
+  },
+
+  // ---- Spotify OAuth & Catalog (Backend Proxy) ----
+  async getSpotifyAuthStatus(): Promise<SpotifyAuthStatus> {
+    return apiRequest('/api/spotify/auth/status');
+  },
+
+  async getSpotifyAuthUrl(): Promise<{ url: string }> {
+    return apiRequest('/api/spotify/auth/url');
+  },
+
+  async disconnectSpotify(): Promise<void> {
+    await apiRequest('/api/spotify/auth/disconnect', { method: 'POST' });
+  },
+
+  async listSpotifyPlaylists(): Promise<{ playlists: PlaylistSummary[] }> {
+    return apiRequest('/api/spotify/playlists');
+  },
+
+  async searchSpotifyTracks(
+    query: string,
+    offset = 0,
+  ): Promise<SearchTracksPage> {
+    const params = new URLSearchParams({
+      q: query,
+      offset: String(Math.max(0, offset)),
+    });
+    return apiRequest(`/api/spotify/search?${params.toString()}`);
+  },
+
+  // ---- TIDAL OAuth 2.1 & Catalog (Backend Proxy) ----
+  async getTidalAuthStatus(): Promise<TidalAuthStatus> {
+    return apiRequest('/api/tidal/auth/status');
+  },
+
+  async getTidalAuthUrl(): Promise<{ url: string }> {
+    return apiRequest('/api/tidal/auth/url');
+  },
+
+  async disconnectTidal(): Promise<void> {
+    await apiRequest('/api/tidal/auth/disconnect', { method: 'POST' });
+  },
+
+  async listTidalPlaylists(): Promise<{ playlists: TidalPlaylistSummary[] }> {
+    return apiRequest('/api/tidal/playlists');
+  },
+
+  async searchTidalTracks(
+    query: string,
+    limit = 10,
+  ): Promise<{ items: HydratedTidalTrack[] }> {
+    const params = new URLSearchParams({
+      q: query,
+      limit: String(limit),
+    });
+    return apiRequest(`/api/tidal/search?${params.toString()}`);
   },
 
   // ---- YouTube OAuth & Playlists ----
@@ -510,9 +575,41 @@ export const seiriApi = {
     direction: 'push' | 'pull';
     spotifyPlaylistId: string | null;
     spotifyPlaylistName: string | null;
-    remoteTracks: RemoteSpotifyTrackSnapshot[];
+    remoteTracks?: RemoteSpotifyTrackSnapshot[];
   }): Promise<SpotifySyncPlan> {
     return apiRequest('/api/sync/spotify/plan', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async resolveUnmappedSpotifyTracks(localPlaylistId: string): Promise<{
+    matchedCount: number;
+    unresolvedCount: number;
+  }> {
+    return apiRequest('/api/sync/spotify/resolve-unmapped', {
+      method: 'POST',
+      body: JSON.stringify({ localPlaylistId }),
+    });
+  },
+
+  async pushSpotifySync(params: {
+    localPlaylistId: string;
+    targetSpotifyPlaylistId?: string | null;
+  }): Promise<{ playlist: HydratedLocalPlaylist; summary: LocalPlaylistSummary }> {
+    return apiRequest('/api/sync/spotify/push', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async pullSpotifySync(params: {
+    localPlaylistId: string;
+    spotifyPlaylistId: string;
+    addTrackUris: string[];
+    removeEntryIds: string[];
+  }): Promise<{ playlist: HydratedLocalPlaylist; summary: LocalPlaylistSummary }> {
+    return apiRequest('/api/sync/spotify/pull', {
       method: 'POST',
       body: JSON.stringify(params),
     });
@@ -557,9 +654,44 @@ export const seiriApi = {
     direction: 'push' | 'pull';
     tidalPlaylistId: string | null;
     tidalPlaylistName: string | null;
-    remoteTracks: RemoteTidalTrackSnapshot[];
+    remoteTracks?: RemoteTidalTrackSnapshot[];
   }): Promise<TidalSyncPlan> {
     return apiRequest('/api/sync/tidal/plan', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async resolveUnmappedTidalTracks(localPlaylistId: string): Promise<{
+    isrcMatchedCount: number;
+    searchMatchedCount: number;
+    reviewItems: TidalResolveReviewItem[];
+  }> {
+    return apiRequest('/api/sync/tidal/resolve-unmapped', {
+      method: 'POST',
+      body: JSON.stringify({ localPlaylistId }),
+    });
+  },
+
+  async pushTidalSync(params: {
+    localPlaylistId: string;
+    targetTidalPlaylistId?: string | null;
+    accessType?: TidalWritableAccessType;
+    removeMissingRemote?: boolean;
+  }): Promise<{ playlist: HydratedLocalPlaylist; summary: LocalPlaylistSummary }> {
+    return apiRequest('/api/sync/tidal/push', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async pullTidalSync(params: {
+    localPlaylistId: string;
+    tidalPlaylistId: string;
+    addTrackIds: string[];
+    removeEntryIds: string[];
+  }): Promise<{ playlist: HydratedLocalPlaylist; summary: LocalPlaylistSummary }> {
+    return apiRequest('/api/sync/tidal/pull', {
       method: 'POST',
       body: JSON.stringify(params),
     });

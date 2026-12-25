@@ -1,6 +1,7 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import type {
+  CanonicalTrack,
   CanonicalTrackInput,
   CreateLocalPlaylistInput,
   HealthResponse,
@@ -10,6 +11,8 @@ import type {
   RemoteTidalTrackSnapshot,
   SyncProvider,
   TidalAccessType,
+  TidalResolveReviewItem,
+  TidalWritableAccessType,
   TrackBindingSource,
   UpdateLocalPlaylistInput,
   YouTubePrivacyStatus,
@@ -37,6 +40,31 @@ import {
 } from './staticFiles.ts';
 import { AppleMusicTokenManager } from './appleMusic/developerToken.ts';
 import {
+  loadSpotifyAuthConfig,
+  SpotifyAuthError,
+  SpotifyAuthManager,
+} from './spotify/spotifyAuth.ts';
+import {
+  OfficialSpotifyClient,
+  SpotifyBackendApiError,
+  type SpotifyApiGateway,
+} from './spotify/spotifyClient.ts';
+import {
+  loadTidalAuthConfig,
+  TidalAuthError,
+  TidalAuthManager,
+} from './tidal/tidalAuth.ts';
+import {
+  OfficialTidalClient,
+  TidalBackendApiError,
+  type TidalApiGateway,
+} from './tidal/tidalClient.ts';
+import {
+  parseTidalTrackId,
+  pickBestIsrcEdition,
+  scoreTidalCandidate,
+} from './tidal/tidalJsonApi.ts';
+import {
   loadYouTubeAuthConfig,
   YouTubeAuthError,
   YouTubeAuthManager,
@@ -56,6 +84,10 @@ export interface ApiServerOptions {
   persistence?: UserStorePersistence | null;
   youtubeAuth?: YouTubeAuthManager;
   youtubeClient?: YouTubeApiGateway;
+  spotifyAuth?: SpotifyAuthManager;
+  spotifyClient?: SpotifyApiGateway;
+  tidalAuth?: TidalAuthManager;
+  tidalClient?: TidalApiGateway;
   quotaLedger?: QuotaLedger;
   youtubeRetryDelaysMs?: number[];
   appleMusicTokens?: AppleMusicTokenManager;
@@ -67,6 +99,10 @@ interface UserRuntimeContext {
   quota: QuotaLedger;
   youtubeAuth: YouTubeAuthManager;
   youtubeClient: YouTubeApiGateway;
+  spotifyAuth: SpotifyAuthManager;
+  spotifyClient: SpotifyApiGateway;
+  tidalAuth: TidalAuthManager;
+  tidalClient: TidalApiGateway;
   matcher: OfficialYouTubeMatcher;
   syncCoordinator: SyncCoordinator;
   loadedAt: number;
@@ -130,6 +166,10 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
     !options.dataDir &&
     !options.youtubeAuth &&
     !options.youtubeClient &&
+    !options.spotifyAuth &&
+    !options.spotifyClient &&
+    !options.tidalAuth &&
+    !options.tidalClient &&
     (process.env.SEIRI_STORAGE_MODE === 'firestore' ||
       Boolean(process.env.K_SERVICE))
   ) {
@@ -156,6 +196,16 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       );
     const youtubeClient =
       options.youtubeClient ?? new OfficialYouTubeClient(youtubeAuth, quota);
+    const spotifyAuth =
+      options.spotifyAuth ??
+      new SpotifyAuthManager(loadSpotifyAuthConfig(defaultWebOrigin), store);
+    const spotifyClient =
+      options.spotifyClient ?? new OfficialSpotifyClient(spotifyAuth);
+    const tidalAuth =
+      options.tidalAuth ??
+      new TidalAuthManager(loadTidalAuthConfig(defaultWebOrigin), store);
+    const tidalClient =
+      options.tidalClient ?? new OfficialTidalClient(tidalAuth);
     const matcher = new OfficialYouTubeMatcher(store, youtubeClient, quota);
     const syncCoordinator = new SyncCoordinator(
       store,
@@ -170,6 +220,10 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       quota,
       youtubeAuth,
       youtubeClient,
+      spotifyAuth,
+      spotifyClient,
+      tidalAuth,
+      tidalClient,
       matcher,
       syncCoordinator,
       loadedAt: Date.now(),
@@ -201,12 +255,23 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       persistence!.loadUserStore(uid),
       getSharedQuota(),
     ]);
+    const oauthOrigin = configuredWebOrigin || effectiveOrigin;
     const youtubeAuth = new YouTubeAuthManager(
-      loadYouTubeAuthConfig(configuredWebOrigin || effectiveOrigin),
+      loadYouTubeAuthConfig(oauthOrigin),
       store,
       quota,
     );
     const youtubeClient = new OfficialYouTubeClient(youtubeAuth, quota);
+    const spotifyAuth = new SpotifyAuthManager(
+      loadSpotifyAuthConfig(oauthOrigin),
+      store,
+    );
+    const spotifyClient = new OfficialSpotifyClient(spotifyAuth);
+    const tidalAuth = new TidalAuthManager(
+      loadTidalAuthConfig(oauthOrigin),
+      store,
+    );
+    const tidalClient = new OfficialTidalClient(tidalAuth);
     const matcher = new OfficialYouTubeMatcher(store, youtubeClient, quota);
     const syncCoordinator = new SyncCoordinator(
       store,
@@ -221,6 +286,10 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       quota,
       youtubeAuth,
       youtubeClient,
+      spotifyAuth,
+      spotifyClient,
+      tidalAuth,
+      tidalClient,
       matcher,
       syncCoordinator,
       loadedAt: Date.now(),
@@ -441,6 +510,110 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       return;
     }
 
+    // ---- Public Spotify OAuth Callback (resolves user via durable OAuth state) ----
+    if (method === 'GET' && pathname === '/api/spotify/auth/callback') {
+      const errorParam = requestUrl.searchParams.get('error');
+      const baseRedirect = (configuredWebOrigin || effectiveOrigin).replace(
+        /\/$/,
+        '',
+      );
+      if (errorParam) {
+        sendRedirect(
+          res,
+          `${baseRedirect}/?spotify_error=${encodeURIComponent(errorParam)}`,
+        );
+        return;
+      }
+
+      const code = requestUrl.searchParams.get('code') ?? '';
+      const state = requestUrl.searchParams.get('state') ?? '';
+      try {
+        if (persistence) {
+          const consumed = persistence.consumeOAuthStateDetail
+            ? await persistence.consumeOAuthStateDetail(state)
+            : await persistence
+                .consumeOAuthState(state)
+                .then((uid) => (uid ? { uid, codeVerifier: undefined } : null));
+          if (!consumed?.uid) {
+            throw new SpotifyAuthError(
+              'INVALID_STATE',
+              'OAuth state expired or invalid. Please retry connecting Spotify.',
+            );
+          }
+          const ctx = await getUserContext(consumed.uid, effectiveOrigin);
+          await ctx.spotifyAuth.handleCallback(code, state, {
+            skipStateValidation: true,
+          });
+          await flushContext(ctx);
+        } else {
+          await localContext!.spotifyAuth.handleCallback(code, state);
+        }
+        sendRedirect(res, `${baseRedirect}/?spotify_connected=1`);
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Spotify OAuth callback failed.';
+        sendRedirect(
+          res,
+          `${baseRedirect}/?spotify_error=${encodeURIComponent(message)}`,
+        );
+      }
+      return;
+    }
+
+    // ---- Public TIDAL OAuth Callback (resolves user + PKCE verifier via durable OAuth state) ----
+    if (method === 'GET' && pathname === '/api/tidal/auth/callback') {
+      const errorParam = requestUrl.searchParams.get('error');
+      const errorDesc = requestUrl.searchParams.get('error_description');
+      const baseRedirect = (configuredWebOrigin || effectiveOrigin).replace(
+        /\/$/,
+        '',
+      );
+      if (errorParam) {
+        sendRedirect(
+          res,
+          `${baseRedirect}/?tidal_error=${encodeURIComponent(errorDesc || errorParam)}`,
+        );
+        return;
+      }
+
+      const code = requestUrl.searchParams.get('code') ?? '';
+      const state = requestUrl.searchParams.get('state') ?? '';
+      try {
+        if (persistence) {
+          const consumed = persistence.consumeOAuthStateDetail
+            ? await persistence.consumeOAuthStateDetail(state)
+            : await persistence
+                .consumeOAuthState(state)
+                .then((uid) => (uid ? { uid, codeVerifier: undefined } : null));
+          if (!consumed?.uid) {
+            throw new TidalAuthError(
+              'INVALID_STATE',
+              'OAuth state expired or invalid. Please retry connecting TIDAL.',
+            );
+          }
+          const ctx = await getUserContext(consumed.uid, effectiveOrigin);
+          await ctx.tidalAuth.handleCallback(code, state, {
+            skipStateValidation: true,
+            codeVerifier: consumed.codeVerifier,
+          });
+          await flushContext(ctx);
+        } else {
+          await localContext!.tidalAuth.handleCallback(code, state);
+        }
+        sendRedirect(res, `${baseRedirect}/?tidal_connected=1`);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'TIDAL OAuth callback failed.';
+        sendRedirect(
+          res,
+          `${baseRedirect}/?tidal_error=${encodeURIComponent(message)}`,
+        );
+      }
+      return;
+    }
+
     // ---- Authenticate User & Resolve Context ----
     let authUser: AuthenticatedUser | null = null;
     let ctx: UserRuntimeContext;
@@ -475,8 +648,18 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       return;
     }
 
-    const { store, quota, youtubeAuth, youtubeClient, matcher, syncCoordinator } =
-      ctx;
+    const {
+      store,
+      quota,
+      youtubeAuth,
+      youtubeClient,
+      spotifyAuth,
+      spotifyClient,
+      tidalAuth,
+      tidalClient,
+      matcher,
+      syncCoordinator,
+    } = ctx;
 
     try {
       await handleAuthenticatedApiRoute({
@@ -484,20 +667,26 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         res,
         method,
         pathname,
+        requestUrl,
         store,
         quota,
         youtubeAuth,
         youtubeClient,
+        spotifyAuth,
+        spotifyClient,
+        tidalAuth,
+        tidalClient,
         matcher,
         syncCoordinator,
         resolvePublicPlaylist,
         onOAuthStateCreated:
           persistence && ctx.uid
-            ? async (state: string) => {
+            ? async (state: string, codeVerifier?: string) => {
                 await persistence!.saveOAuthState(
                   state,
                   ctx.uid!,
                   Date.now() + 10 * 60 * 1000,
+                  codeVerifier,
                 );
               }
             : undefined,
@@ -533,16 +722,24 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
     res: ServerResponse;
     method: string;
     pathname: string;
+    requestUrl: URL;
     store: LocalLibraryStore;
     quota: QuotaLedger;
     youtubeAuth: YouTubeAuthManager;
     youtubeClient: YouTubeApiGateway;
+    spotifyAuth: SpotifyAuthManager;
+    spotifyClient: SpotifyApiGateway;
+    tidalAuth: TidalAuthManager;
+    tidalClient: TidalApiGateway;
     matcher: OfficialYouTubeMatcher;
     syncCoordinator: SyncCoordinator;
     resolvePublicPlaylist: (
       shareId: string,
     ) => Promise<PublicPlaylistView | null>;
-    onOAuthStateCreated?: (state: string) => Promise<void>;
+    onOAuthStateCreated?: (
+      state: string,
+      codeVerifier?: string,
+    ) => Promise<void>;
     onBackgroundJobStarted?: (jobId: string) => void;
   }): Promise<void> {
     const {
@@ -550,10 +747,15 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       res,
       method,
       pathname,
+      requestUrl,
       store,
       quota,
       youtubeAuth,
       youtubeClient,
+      spotifyAuth,
+      spotifyClient,
+      tidalAuth,
+      tidalClient,
       matcher,
       syncCoordinator,
       resolvePublicPlaylist: lookupPublicPlaylist,
@@ -583,21 +785,76 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
     if (method === 'POST' && pathname === '/api/library/import/spotify') {
       const body = await readJsonBody<{
         spotifyPlaylistId: string;
-        uri: string;
-        name: string;
-        description: string;
-        isPublic: boolean;
-        canEdit: boolean;
-        snapshotId: string;
-        coverImageUrl: string | null;
-        externalUrl: string;
-        tracks: RemoteSpotifyTrackSnapshot[];
+        uri?: string;
+        name?: string;
+        description?: string;
+        isPublic?: boolean;
+        canEdit?: boolean;
+        snapshotId?: string;
+        coverImageUrl?: string | null;
+        externalUrl?: string;
+        tracks?: RemoteSpotifyTrackSnapshot[];
         linkToLocalPlaylistId?: string;
       }>(req);
-      if (!body.spotifyPlaylistId || !body.name) {
-        throw new HttpError(400, 'spotifyPlaylistId and name are required.');
+      if (!body.spotifyPlaylistId) {
+        throw new HttpError(400, 'spotifyPlaylistId is required.');
       }
-      const playlist = syncCoordinator.importSpotifyPlaylist(body);
+
+      let name = body.name;
+      let description = body.description ?? '';
+      let uri = body.uri ?? `spotify:playlist:${body.spotifyPlaylistId}`;
+      let isPublic = body.isPublic ?? false;
+      let canEdit = body.canEdit ?? true;
+      let snapshotId = body.snapshotId ?? '';
+      let coverImageUrl = body.coverImageUrl ?? null;
+      let externalUrl =
+        body.externalUrl ??
+        `https://open.spotify.com/playlist/${body.spotifyPlaylistId}`;
+      let tracks = body.tracks;
+
+      if (!tracks || !name) {
+        if (!name) {
+          const allPlaylists = await spotifyClient.getAllPlaylists();
+          const matched = allPlaylists.find(
+            (p) => p.id === body.spotifyPlaylistId,
+          );
+          if (matched) {
+            name = matched.name;
+            description = matched.description;
+            uri = matched.uri;
+            isPublic = matched.public;
+            canEdit = matched.canEdit;
+            snapshotId = matched.snapshotId;
+            coverImageUrl = matched.images[0]?.url ?? null;
+            externalUrl = matched.externalUrl;
+          }
+        }
+        if (!tracks) {
+          const fetched = await spotifyClient.getPlaylistTracks(
+            body.spotifyPlaylistId,
+          );
+          tracks = fetched.tracks;
+          if (fetched.snapshotId) snapshotId = fetched.snapshotId;
+        }
+      }
+
+      if (!name) {
+        throw new HttpError(404, 'Spotify playlist not found.');
+      }
+
+      const playlist = syncCoordinator.importSpotifyPlaylist({
+        spotifyPlaylistId: body.spotifyPlaylistId,
+        uri,
+        name,
+        description,
+        isPublic,
+        canEdit,
+        snapshotId,
+        coverImageUrl,
+        externalUrl,
+        tracks,
+        linkToLocalPlaylistId: body.linkToLocalPlaylistId,
+      });
       sendJson(res, 201, {
         playlist,
         summary: store.toSummary(store.getPlaylist(playlist.id)!),
@@ -625,21 +882,60 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
     if (method === 'POST' && pathname === '/api/library/import/tidal') {
       const body = await readJsonBody<{
         tidalPlaylistId: string;
-        name: string;
-        description: string;
-        accessType: TidalAccessType;
-        lastModifiedAt: string;
-        coverImageUrl: string | null;
-        externalUrl: string;
-        tracks: RemoteTidalTrackSnapshot[];
+        name?: string;
+        description?: string;
+        accessType?: TidalAccessType;
+        lastModifiedAt?: string;
+        coverImageUrl?: string | null;
+        externalUrl?: string;
+        tracks?: RemoteTidalTrackSnapshot[];
         linkToLocalPlaylistId?: string;
       }>(req);
-      if (!body.tidalPlaylistId || !body.name) {
-        throw new HttpError(400, 'tidalPlaylistId and name are required.');
+      if (!body.tidalPlaylistId) {
+        throw new HttpError(400, 'tidalPlaylistId is required.');
       }
+
+      let name = body.name;
+      let description = body.description ?? '';
+      let accessType: TidalAccessType = body.accessType ?? 'UNLISTED';
+      let lastModifiedAt = body.lastModifiedAt ?? '';
+      let coverImageUrl = body.coverImageUrl ?? null;
+      let externalUrl =
+        body.externalUrl ??
+        `https://listen.tidal.com/playlist/${body.tidalPlaylistId}`;
+      let tracks = body.tracks;
+
+      if (!tracks || !name) {
+        if (!name) {
+          const meta = await tidalClient.getPlaylist(body.tidalPlaylistId);
+          if (meta) {
+            name = meta.name;
+            description = meta.description;
+            accessType = meta.accessType;
+            lastModifiedAt = meta.lastModifiedAt;
+            coverImageUrl = meta.coverImageUrl;
+            externalUrl = meta.externalUrl;
+          }
+        }
+        if (!tracks) {
+          tracks = await tidalClient.getPlaylistTracks(body.tidalPlaylistId);
+        }
+      }
+
+      if (!name) {
+        throw new HttpError(404, 'TIDAL playlist not found.');
+      }
+
       const result = syncCoordinator.importTidalPlaylist({
-        ...body,
-        tracks: body.tracks ?? [],
+        tidalPlaylistId: body.tidalPlaylistId,
+        name,
+        description,
+        accessType,
+        lastModifiedAt,
+        coverImageUrl,
+        externalUrl,
+        tracks,
+        linkToLocalPlaylistId: body.linkToLocalPlaylistId,
       });
       sendJson(res, 201, {
         playlist: result.playlist,
@@ -708,7 +1004,8 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
     if (method === 'POST' && pathname === '/api/library/tracks/pin-tidal') {
       const body = await readJsonBody<{
         trackId: string;
-        id: string;
+        id?: string;
+        urlOrId?: string;
         title?: string;
         artists?: string[];
         album?: string;
@@ -719,36 +1016,68 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         matchedBy?: TrackBindingSource;
         confidence?: number;
       }>(req);
-      if (!body.trackId || !body.id) {
-        throw new HttpError(400, 'trackId and id are required.');
+      const rawId = body.id || body.urlOrId || '';
+      const parsedId = body.id ? body.id.trim() : parseTidalTrackId(rawId);
+      if (!body.trackId || !parsedId) {
+        throw new HttpError(
+          400,
+          'trackId and a valid TIDAL track URL or numeric ID are required.',
+        );
       }
       const existingTrack = store.getTrack(body.trackId);
       if (!existingTrack) throw new HttpError(404, 'Track not found.');
+
+      let enrichedTitle = body.title;
+      let enrichedArtists = body.artists;
+      let enrichedAlbum = body.album;
+      let enrichedDurationMs = body.durationMs;
+      let enrichedIsrc = body.isrc;
+      let enrichedArtworkUrl = body.artworkUrl;
+      let enrichedExternalUrl = body.externalUrl;
+
+      if (!enrichedTitle && tidalAuth.getStatus().connected) {
+        try {
+          const map = await tidalClient.getTracksByIds([parsedId]);
+          const found = map.get(parsedId);
+          if (found) {
+            enrichedTitle = found.title;
+            enrichedArtists = found.artists;
+            enrichedAlbum = found.album;
+            enrichedDurationMs = found.durationMs;
+            enrichedIsrc = found.isrc;
+            enrichedArtworkUrl = found.artworkUrl;
+            enrichedExternalUrl = found.externalUrl;
+          }
+        } catch {
+          // Proceed with manual ID binding even if catalog enrichment fails
+        }
+      }
+
       const track = store.bindTidalToTrack(
         body.trackId,
         {
-          id: body.id,
-          title: body.title || existingTrack.title,
+          id: parsedId,
+          title: enrichedTitle || existingTrack.title,
           artists:
-            body.artists && body.artists.length > 0
-              ? body.artists
+            enrichedArtists && enrichedArtists.length > 0
+              ? enrichedArtists
               : existingTrack.artists,
-          album: body.album ?? existingTrack.album,
-          durationMs: body.durationMs ?? existingTrack.durationMs,
-          isrc: body.isrc ?? existingTrack.isrc,
-          artworkUrl: body.artworkUrl ?? existingTrack.artworkUrl,
+          album: enrichedAlbum ?? existingTrack.album,
+          durationMs: enrichedDurationMs ?? existingTrack.durationMs,
+          isrc: enrichedIsrc ?? existingTrack.isrc,
+          artworkUrl: enrichedArtworkUrl ?? existingTrack.artworkUrl,
           externalUrl:
-            body.externalUrl || `https://listen.tidal.com/track/${body.id}`,
+            enrichedExternalUrl || `https://listen.tidal.com/track/${parsedId}`,
           matchedBy: body.matchedBy ?? 'manual',
           confidence: body.confidence ?? 1,
         },
         {
-          isrc: body.isrc,
-          album: body.album,
-          artworkUrl: body.artworkUrl,
-          durationMs: body.durationMs,
-          artists: body.artists,
-          title: body.title,
+          isrc: enrichedIsrc,
+          album: enrichedAlbum,
+          artworkUrl: enrichedArtworkUrl,
+          durationMs: enrichedDurationMs,
+          artists: enrichedArtists,
+          title: enrichedTitle,
         },
       );
       if (!track) throw new HttpError(404, 'Track not found.');
@@ -1095,6 +1424,109 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
       return;
     }
 
+    // ---- Official Spotify OAuth & Web API Routes ----
+    if (method === 'GET' && pathname === '/api/spotify/auth/status') {
+      sendJson(res, 200, spotifyAuth.getStatus());
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/spotify/auth/url') {
+      const { url, state } = spotifyAuth.getAuthorizeUrl();
+      if (onOAuthStateCreated) {
+        await onOAuthStateCreated(state);
+      }
+      sendJson(res, 200, { url });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/spotify/auth/disconnect') {
+      spotifyAuth.disconnect();
+      sendJson(res, 200, { disconnected: true });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/spotify/playlists') {
+      const playlists = await spotifyClient.getAllPlaylists();
+      sendJson(res, 200, { playlists });
+      return;
+    }
+
+    const spotifyTracksMatch = matchPath(
+      pathname,
+      /^\/api\/spotify\/playlists\/([^/]+)\/tracks$/,
+    );
+    if (spotifyTracksMatch && method === 'GET') {
+      const spPlaylistId = decodeURIComponent(spotifyTracksMatch[1]);
+      const data = await spotifyClient.getPlaylistTracks(spPlaylistId);
+      sendJson(res, 200, data);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/spotify/search') {
+      const q = requestUrl.searchParams.get('q') ?? '';
+      const offsetRaw = Number.parseInt(
+        requestUrl.searchParams.get('offset') ?? '0',
+        10,
+      );
+      const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? offsetRaw : 0;
+      const page = await spotifyClient.searchTracks(q, offset);
+      sendJson(res, 200, page);
+      return;
+    }
+
+    // ---- Official TIDAL OAuth 2.1 & OpenAPI v2 Routes ----
+    if (method === 'GET' && pathname === '/api/tidal/auth/status') {
+      sendJson(res, 200, tidalAuth.getStatus());
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/tidal/auth/url') {
+      const { url, state, codeVerifier } = tidalAuth.getAuthorizeUrl();
+      if (onOAuthStateCreated) {
+        await onOAuthStateCreated(state, codeVerifier);
+      }
+      sendJson(res, 200, { url });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/tidal/auth/disconnect') {
+      tidalAuth.disconnect();
+      sendJson(res, 200, { disconnected: true });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/tidal/playlists') {
+      const playlists = await tidalClient.getAllPlaylists();
+      sendJson(res, 200, { playlists });
+      return;
+    }
+
+    const tidalTracksMatch = matchPath(
+      pathname,
+      /^\/api\/tidal\/playlists\/([^/]+)\/tracks$/,
+    );
+    if (tidalTracksMatch && method === 'GET') {
+      const tidalPlaylistId = decodeURIComponent(tidalTracksMatch[1]);
+      const tracks = await tidalClient.getPlaylistTracks(tidalPlaylistId);
+      sendJson(res, 200, { tracks });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/tidal/search') {
+      const q = requestUrl.searchParams.get('q') ?? '';
+      const limitRaw = Number.parseInt(
+        requestUrl.searchParams.get('limit') ?? '10',
+        10,
+      );
+      const limit =
+        Number.isFinite(limitRaw) && limitRaw > 0
+          ? Math.min(limitRaw, 20)
+          : 10;
+      const items = await tidalClient.searchTracks(q, undefined, limit);
+      sendJson(res, 200, { items });
+      return;
+    }
+
     // ---- Sync & Quota Routes ----
     if (method === 'GET' && pathname === '/api/sync/quota') {
       sendJson(res, 200, quota.getStatus());
@@ -1213,16 +1645,211 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         direction: 'push' | 'pull';
         spotifyPlaylistId: string | null;
         spotifyPlaylistName: string | null;
-        remoteTracks: RemoteSpotifyTrackSnapshot[];
+        remoteTracks?: RemoteSpotifyTrackSnapshot[];
       }>(req);
       if (!body.localPlaylistId || !body.direction) {
         throw new HttpError(400, 'localPlaylistId and direction are required.');
       }
+      let remoteTracks = body.remoteTracks;
+      let snapshotId = '';
+      if (!remoteTracks && body.spotifyPlaylistId) {
+        const fetched = await spotifyClient.getPlaylistTracks(
+          body.spotifyPlaylistId,
+        );
+        remoteTracks = fetched.tracks;
+        snapshotId = fetched.snapshotId;
+      }
       const plan = syncCoordinator.planSpotifySync({
         ...body,
-        remoteTracks: body.remoteTracks ?? [],
+        remoteTracks: remoteTracks ?? [],
       });
-      sendJson(res, 200, plan);
+      sendJson(res, 200, {
+        ...plan,
+        ...(snapshotId ? { snapshotId } : {}),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/spotify/resolve-unmapped') {
+      const body = await readJsonBody<{ localPlaylistId: string }>(req);
+      if (!body.localPlaylistId) {
+        throw new HttpError(400, 'localPlaylistId is required.');
+      }
+      const hydrated = store.hydratePlaylist(body.localPlaylistId);
+      if (!hydrated) throw new HttpError(404, 'Local playlist not found.');
+
+      const seen = new Set<string>();
+      const unmapped: CanonicalTrack[] = [];
+      for (const entry of hydrated.hydratedItems) {
+        if (entry.track.spotify?.uri || seen.has(entry.trackId)) continue;
+        seen.add(entry.trackId);
+        unmapped.push(entry.track);
+      }
+
+      let matchedCount = 0;
+      for (const track of unmapped) {
+        let best = undefined;
+        if (track.isrc) {
+          const isrcPage = await spotifyClient.searchTracks(
+            `isrc:${track.isrc}`,
+            0,
+          );
+          best = isrcPage.items[0];
+        }
+        if (!best) {
+          const query = `${track.artists[0] ?? ''} ${track.title}`.trim();
+          if (query) {
+            const page = await spotifyClient.searchTracks(query, 0);
+            best = page.items[0];
+          }
+        }
+        if (best) {
+          store.bindSpotifyToTrack(
+            track.id,
+            {
+              uri: best.uri,
+              id: best.id || best.uri.split(':')[2] || best.uri,
+              externalUrl: best.externalUrl ?? null,
+              matchedBy: track.isrc ? 'cross-link' : 'search',
+              confidence: 1,
+            },
+            {
+              isrc: track.isrc,
+              album: best.albumName,
+              artworkUrl: best.albumImage,
+              durationMs: best.durationMs,
+              artists: best.artists,
+              title: best.name,
+            },
+          );
+          matchedCount += 1;
+        }
+      }
+
+      sendJson(res, 200, {
+        matchedCount,
+        unresolvedCount: unmapped.length - matchedCount,
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/spotify/push') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        targetSpotifyPlaylistId?: string | null;
+      }>(req);
+      if (!body.localPlaylistId) {
+        throw new HttpError(400, 'localPlaylistId is required.');
+      }
+      const hydrated = store.hydratePlaylist(body.localPlaylistId);
+      if (!hydrated) throw new HttpError(404, 'Local playlist not found.');
+
+      let targetMeta = null;
+      if (body.targetSpotifyPlaylistId) {
+        const all = await spotifyClient.getAllPlaylists();
+        targetMeta =
+          all.find((p) => p.id === body.targetSpotifyPlaylistId) ?? null;
+      }
+
+      if (!targetMeta) {
+        targetMeta = await spotifyClient.createPlaylist({
+          name: hydrated.name,
+          description: hydrated.description,
+          isPublic: hydrated.visibility === 'public',
+          collaborative: false,
+        });
+      } else if (
+        targetMeta.canEditDetails &&
+        (targetMeta.name !== hydrated.name ||
+          targetMeta.description !== hydrated.description)
+      ) {
+        await spotifyClient.updatePlaylistDetails(targetMeta.id, {
+          name: hydrated.name,
+          description: hydrated.description,
+          isPublic: hydrated.visibility === 'public',
+          collaborative: targetMeta.collaborative,
+        });
+      }
+
+      const orderedUris = hydrated.hydratedItems
+        .map((entry) => entry.track.spotify?.uri ?? null)
+        .filter((uri): uri is string => Boolean(uri));
+
+      let snapshotId = await spotifyClient.replacePlaylistOrder(
+        targetMeta.id,
+        orderedUris,
+      );
+      if (!snapshotId) {
+        try {
+          const updatedRemote = await spotifyClient.getPlaylistTracks(
+            targetMeta.id,
+          );
+          snapshotId = updatedRemote.snapshotId;
+        } catch {
+          // Keep empty snapshotId if refetch fails
+        }
+      }
+
+      const playlist = syncCoordinator.commitSpotifyPush({
+        localPlaylistId: hydrated.id,
+        spotifyPlaylistId: targetMeta.id,
+        spotifyUri: targetMeta.uri,
+        spotifyName: hydrated.name,
+        externalUrl: targetMeta.externalUrl,
+        canEdit: targetMeta.canEdit,
+        snapshotId,
+        pushedTrackUris: orderedUris,
+      });
+      sendJson(res, 200, {
+        playlist,
+        summary: store.toSummary(store.getPlaylist(playlist.id)!),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/spotify/pull') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        spotifyPlaylistId: string;
+        addTrackUris: string[];
+        removeEntryIds: string[];
+      }>(req);
+      if (!body.localPlaylistId || !body.spotifyPlaylistId) {
+        throw new HttpError(
+          400,
+          'localPlaylistId and spotifyPlaylistId are required.',
+        );
+      }
+      const allPlaylists = await spotifyClient.getAllPlaylists();
+      const targetMeta = allPlaylists.find(
+        (p) => p.id === body.spotifyPlaylistId,
+      );
+      const remote = await spotifyClient.getPlaylistTracks(
+        body.spotifyPlaylistId,
+      );
+      const addSet = new Set(body.addTrackUris ?? []);
+      const tracksToAdd = remote.tracks.filter((track) =>
+        addSet.has(track.uri),
+      );
+      const playlist = syncCoordinator.commitSpotifyPull({
+        localPlaylistId: body.localPlaylistId,
+        spotifyPlaylistId: body.spotifyPlaylistId,
+        spotifyUri:
+          targetMeta?.uri ?? `spotify:playlist:${body.spotifyPlaylistId}`,
+        spotifyName: targetMeta?.name ?? 'Spotify Playlist',
+        externalUrl:
+          targetMeta?.externalUrl ??
+          `https://open.spotify.com/playlist/${body.spotifyPlaylistId}`,
+        canEdit: targetMeta?.canEdit ?? false,
+        snapshotId: remote.snapshotId || targetMeta?.snapshotId || '',
+        addTracks: tracksToAdd,
+        removeEntryIds: body.removeEntryIds ?? [],
+        allRemoteTrackUris: remote.tracks.map((t) => t.uri),
+      });
+      sendJson(res, 200, {
+        playlist,
+        summary: store.toSummary(store.getPlaylist(playlist.id)!),
+      });
       return;
     }
 
@@ -1272,16 +1899,326 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         direction: 'push' | 'pull';
         tidalPlaylistId: string | null;
         tidalPlaylistName: string | null;
-        remoteTracks: RemoteTidalTrackSnapshot[];
+        remoteTracks?: RemoteTidalTrackSnapshot[];
       }>(req);
       if (!body.localPlaylistId || !body.direction) {
         throw new HttpError(400, 'localPlaylistId and direction are required.');
       }
+      let remoteTracks = body.remoteTracks;
+      if (!remoteTracks && body.tidalPlaylistId) {
+        remoteTracks = await tidalClient.getPlaylistTracks(
+          body.tidalPlaylistId,
+        );
+      }
       const plan = syncCoordinator.planTidalSync({
         ...body,
-        remoteTracks: body.remoteTracks ?? [],
+        remoteTracks: remoteTracks ?? [],
       });
       sendJson(res, 200, plan);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/tidal/resolve-unmapped') {
+      const body = await readJsonBody<{ localPlaylistId: string }>(req);
+      if (!body.localPlaylistId) {
+        throw new HttpError(400, 'localPlaylistId is required.');
+      }
+      const hydrated = store.hydratePlaylist(body.localPlaylistId);
+      if (!hydrated) throw new HttpError(404, 'Local playlist not found.');
+
+      const seen = new Set<string>();
+      const unmapped: CanonicalTrack[] = [];
+      for (const entry of hydrated.hydratedItems) {
+        if (entry.track.tidal?.id || seen.has(entry.trackId)) continue;
+        seen.add(entry.trackId);
+        unmapped.push(entry.track);
+      }
+
+      const isrcs = unmapped
+        .map((track) => track.isrc?.trim().toUpperCase())
+        .filter((code): code is string => Boolean(code && code.length >= 8));
+
+      let isrcMatchedCount = 0;
+      let searchMatchedCount = 0;
+      const remainingForSearch: CanonicalTrack[] = [];
+
+      const isrcMap =
+        isrcs.length > 0
+          ? await tidalClient.lookupTracksByIsrc(isrcs)
+          : new Map();
+
+      for (const track of unmapped) {
+        const key = track.isrc?.trim().toUpperCase();
+        const editions = key ? isrcMap.get(key) : undefined;
+        const bestEdition = editions
+          ? pickBestIsrcEdition(track, editions)
+          : null;
+
+        if (bestEdition) {
+          store.bindTidalToTrack(
+            track.id,
+            {
+              id: bestEdition.id,
+              title: bestEdition.title,
+              artists: bestEdition.artists,
+              album: bestEdition.album,
+              durationMs: bestEdition.durationMs,
+              isrc: bestEdition.isrc,
+              artworkUrl: bestEdition.artworkUrl,
+              externalUrl: bestEdition.externalUrl,
+              matchedBy: 'cross-link',
+              confidence: 1,
+            },
+            {
+              isrc: bestEdition.isrc,
+              album: bestEdition.album,
+              artworkUrl: bestEdition.artworkUrl,
+              durationMs: bestEdition.durationMs,
+              artists: bestEdition.artists,
+              title: bestEdition.title,
+            },
+          );
+          isrcMatchedCount += 1;
+        } else {
+          remainingForSearch.push(track);
+        }
+      }
+
+      const reviewItems: TidalResolveReviewItem[] = [];
+      for (const track of remainingForSearch) {
+        const query = `${track.artists[0] ?? ''} ${track.title}`.trim();
+        if (!query) {
+          reviewItems.push({
+            track,
+            candidates: [],
+            selectedCandidateId: null,
+          });
+          continue;
+        }
+
+        const rawCandidates = await tidalClient.searchTracks(
+          query,
+          undefined,
+          5,
+        );
+        const scored = rawCandidates
+          .map((cand) => scoreTidalCandidate(track, cand))
+          .sort((a, b) => b.score - a.score);
+
+        const top = scored[0];
+        if (top && top.score >= 0.78) {
+          store.bindTidalToTrack(
+            track.id,
+            {
+              id: top.id,
+              title: top.title,
+              artists: top.artists,
+              album: top.album,
+              durationMs: top.durationMs,
+              isrc: top.isrc,
+              artworkUrl: top.artworkUrl,
+              externalUrl: top.externalUrl,
+              matchedBy: 'search',
+              confidence: top.score,
+            },
+            {
+              isrc: top.isrc,
+              album: top.album,
+              artworkUrl: top.artworkUrl,
+              durationMs: top.durationMs,
+              artists: top.artists,
+              title: top.title,
+            },
+          );
+          searchMatchedCount += 1;
+        } else {
+          reviewItems.push({
+            track,
+            candidates: scored.slice(0, 4),
+            selectedCandidateId: top && top.score >= 0.5 ? top.id : null,
+          });
+        }
+      }
+
+      sendJson(res, 200, {
+        isrcMatchedCount,
+        searchMatchedCount,
+        reviewItems,
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/tidal/push') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        targetTidalPlaylistId?: string | null;
+        accessType?: TidalWritableAccessType;
+        removeMissingRemote?: boolean;
+      }>(req);
+      if (!body.localPlaylistId) {
+        throw new HttpError(400, 'localPlaylistId is required.');
+      }
+      const hydrated = store.hydratePlaylist(body.localPlaylistId);
+      if (!hydrated) throw new HttpError(404, 'Local playlist not found.');
+
+      const isNew = !body.targetTidalPlaylistId;
+      let targetMeta = isNew
+        ? null
+        : await tidalClient.getPlaylist(body.targetTidalPlaylistId!);
+      let remoteTracks: RemoteTidalTrackSnapshot[] = [];
+
+      if (!targetMeta) {
+        targetMeta = await tidalClient.createPlaylist({
+          name: hydrated.name,
+          description: hydrated.description,
+          accessType:
+            body.accessType ??
+            (hydrated.visibility === 'public' ? 'PUBLIC' : 'UNLISTED'),
+        });
+      } else {
+        if (
+          targetMeta.name !== hydrated.name ||
+          targetMeta.description !== hydrated.description
+        ) {
+          await tidalClient.updatePlaylistDetails(targetMeta.id, {
+            name: hydrated.name,
+            description: hydrated.description,
+          });
+        }
+        remoteTracks = await tidalClient.getPlaylistTracks(targetMeta.id);
+      }
+
+      const plan = syncCoordinator.planTidalSync({
+        localPlaylistId: hydrated.id,
+        direction: 'push',
+        tidalPlaylistId: isNew ? null : targetMeta.id,
+        tidalPlaylistName: targetMeta.name,
+        remoteTracks,
+      });
+
+      if (
+        !isNew &&
+        (body.removeMissingRemote ?? true) &&
+        plan.diff.toPushRemove.length > 0
+      ) {
+        const remoteByMetaItemId = new Map(
+          remoteTracks
+            .filter((t) => Boolean(t.metaItemId))
+            .map((t) => [t.metaItemId!, t]),
+        );
+        const toRemove = plan.diff.toPushRemove
+          .map((item) => {
+            if (!item.remoteTrackId || !item.remoteItemId) return null;
+            const verified = remoteByMetaItemId.get(item.remoteItemId);
+            if (!verified?.metaItemId) return null;
+            return { id: verified.id, metaItemId: verified.metaItemId };
+          })
+          .filter(
+            (entry): entry is { id: string; metaItemId: string } =>
+              Boolean(entry),
+          );
+        if (toRemove.length > 0) {
+          await tidalClient.removeTracks(targetMeta.id, toRemove);
+        }
+      }
+
+      const idsToAdd = isNew
+        ? hydrated.hydratedItems
+            .map(
+              (entry) =>
+                plan.resolvedLocalTidalIds[entry.trackId] ??
+                entry.track.tidal?.id ??
+                null,
+            )
+            .filter((id): id is string => Boolean(id))
+        : plan.diff.toPushAdd
+            .map((item) =>
+              item.trackId
+                ? (plan.resolvedLocalTidalIds[item.trackId] ??
+                  item.track?.tidal?.id ??
+                  null)
+                : null,
+            )
+            .filter((id): id is string => Boolean(id));
+
+      if (idsToAdd.length > 0) {
+        await tidalClient.addTracks(targetMeta.id, idsToAdd);
+      }
+
+      let finalMeta = targetMeta;
+      let finalTrackIds: string[] = [];
+      try {
+        const refreshedMeta = await tidalClient.getPlaylist(targetMeta.id);
+        if (refreshedMeta) finalMeta = refreshedMeta;
+        const finalTracks = await tidalClient.getPlaylistTracks(targetMeta.id);
+        finalTrackIds = finalTracks.map((t) => t.id);
+      } catch {
+        // Fallback to local resolved track IDs
+      }
+
+      if (finalTrackIds.length === 0) {
+        finalTrackIds = hydrated.hydratedItems
+          .map(
+            (entry) =>
+              plan.resolvedLocalTidalIds[entry.trackId] ??
+              entry.track.tidal?.id ??
+              null,
+          )
+          .filter((id): id is string => Boolean(id));
+      }
+
+      const playlist = syncCoordinator.commitTidalPush({
+        localPlaylistId: hydrated.id,
+        tidalPlaylistId: finalMeta.id,
+        tidalName: hydrated.name,
+        externalUrl: finalMeta.externalUrl,
+        accessType: finalMeta.accessType,
+        lastModifiedAt: finalMeta.lastModifiedAt || new Date().toISOString(),
+        pushedTrackIds: finalTrackIds,
+      });
+      sendJson(res, 200, {
+        playlist,
+        summary: store.toSummary(store.getPlaylist(playlist.id)!),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sync/tidal/pull') {
+      const body = await readJsonBody<{
+        localPlaylistId: string;
+        tidalPlaylistId: string;
+        addTrackIds: string[];
+        removeEntryIds: string[];
+      }>(req);
+      if (!body.localPlaylistId || !body.tidalPlaylistId) {
+        throw new HttpError(
+          400,
+          'localPlaylistId and tidalPlaylistId are required.',
+        );
+      }
+      const [meta, remoteTracks] = await Promise.all([
+        tidalClient.getPlaylist(body.tidalPlaylistId),
+        tidalClient.getPlaylistTracks(body.tidalPlaylistId),
+      ]);
+      const addSet = new Set(body.addTrackIds ?? []);
+      const tracksToAdd = remoteTracks.filter((track) => addSet.has(track.id));
+      const playlist = syncCoordinator.commitTidalPull({
+        localPlaylistId: body.localPlaylistId,
+        tidalPlaylistId: body.tidalPlaylistId,
+        tidalName: meta?.name ?? 'TIDAL Playlist',
+        externalUrl:
+          meta?.externalUrl ??
+          `https://listen.tidal.com/playlist/${body.tidalPlaylistId}`,
+        accessType: meta?.accessType ?? 'UNLISTED',
+        lastModifiedAt: meta?.lastModifiedAt ?? new Date().toISOString(),
+        addTracks: tracksToAdd,
+        removeEntryIds: body.removeEntryIds ?? [],
+        allRemoteTrackIds: remoteTracks.map((t) => t.id),
+      });
+      sendJson(res, 200, {
+        playlist,
+        summary: store.toSummary(store.getPlaylist(playlist.id)!),
+      });
       return;
     }
 
@@ -1463,13 +2400,26 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         sendError(res, err.statusCode, err.message);
         return;
       }
-      if (err instanceof YouTubeAuthError) {
+      if (
+        err instanceof YouTubeAuthError ||
+        err instanceof SpotifyAuthError ||
+        err instanceof TidalAuthError
+      ) {
         const status =
           err.code === 'NOT_CONFIGURED'
             ? 503
             : err.code === 'INVALID_STATE'
               ? 400
               : 401;
+        sendError(res, status, err.message);
+        return;
+      }
+      if (
+        err instanceof SpotifyBackendApiError ||
+        err instanceof TidalBackendApiError
+      ) {
+        const status =
+          err.status >= 400 && err.status < 600 ? err.status : 502;
         sendError(res, status, err.message);
         return;
       }

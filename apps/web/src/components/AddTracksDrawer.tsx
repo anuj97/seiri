@@ -11,10 +11,10 @@ import {
 import { formatDuration } from '../lib/playlistUtils';
 import { TidalIcon } from './TidalIcon';
 import { AppleMusicIcon } from './AppleMusicIcon';
-import type { HydratedTidalTrack } from '../lib/tidalJsonApi';
 import type { HydratedAppleMusicTrack } from '../lib/appleMusicService';
 import type {
   CanonicalTrackInput,
+  HydratedTidalTrack,
   SearchTrackResult,
   SearchTracksPage,
 } from '../types/playlist';

@@ -11,6 +11,8 @@ import type {
 } from '@seiri/shared';
 import {
   LocalLibraryStore,
+  type StoredSpotifyAuth,
+  type StoredTidalAuth,
   type StoredYouTubeAuth,
 } from './localStore.ts';
 import { QuotaLedger, type QuotaLedgerFile } from './quotaLedger.ts';
@@ -28,6 +30,11 @@ export interface AuthenticatedUser {
   emailVerified: boolean;
 }
 
+export interface ConsumedOAuthState {
+  uid: string;
+  codeVerifier?: string;
+}
+
 export interface UserStorePersistence {
   loadUserStore(uid: string): Promise<LocalLibraryStore>;
   flushUserStore(
@@ -37,8 +44,14 @@ export interface UserStorePersistence {
   ): Promise<void>;
   ensureUserProfile(user: AuthenticatedUser): Promise<void>;
   getPublicPlaylist(shareId: string): Promise<PublicPlaylistView | null>;
-  saveOAuthState(state: string, uid: string, expiresAtMs: number): Promise<void>;
+  saveOAuthState(
+    state: string,
+    uid: string,
+    expiresAtMs: number,
+    codeVerifier?: string,
+  ): Promise<void>;
   consumeOAuthState(state: string): Promise<string | null>;
+  consumeOAuthStateDetail?(state: string): Promise<ConsumedOAuthState | null>;
   loadQuotaLedger(): Promise<QuotaLedger>;
   flushQuotaLedger(quota: QuotaLedger): Promise<void>;
   verifyIdToken(token: string): Promise<AuthenticatedUser>;
@@ -185,14 +198,23 @@ export class FirestoreBackend implements UserStorePersistence {
 
   async loadUserStore(uid: string): Promise<LocalLibraryStore> {
     const userDoc = this.db.collection('users').doc(uid);
-    const [profileSnap, tracksSnap, playlistsSnap, checkpointsSnap, ytAuthSnap] =
-      await Promise.all([
-        userDoc.get(),
-        userDoc.collection('tracks').get(),
-        userDoc.collection('playlists').get(),
-        userDoc.collection('checkpoints').get(),
-        this.db.collection('server_youtube_auth').doc(uid).get(),
-      ]);
+    const [
+      profileSnap,
+      tracksSnap,
+      playlistsSnap,
+      checkpointsSnap,
+      ytAuthSnap,
+      spAuthSnap,
+      tdAuthSnap,
+    ] = await Promise.all([
+      userDoc.get(),
+      userDoc.collection('tracks').get(),
+      userDoc.collection('playlists').get(),
+      userDoc.collection('checkpoints').get(),
+      this.db.collection('server_youtube_auth').doc(uid).get(),
+      this.db.collection('server_spotify_auth').doc(uid).get(),
+      this.db.collection('server_tidal_auth').doc(uid).get(),
+    ]);
 
     if (profileSnap.exists) {
       const storedName = profileSnap.get('displayName');
@@ -223,6 +245,12 @@ export class FirestoreBackend implements UserStorePersistence {
     const youtubeAuth = ytAuthSnap.exists
       ? (ytAuthSnap.data() as StoredYouTubeAuth)
       : null;
+    const spotifyAuth = spAuthSnap.exists
+      ? (spAuthSnap.data() as StoredSpotifyAuth)
+      : null;
+    const tidalAuth = tdAuthSnap.exists
+      ? (tdAuthSnap.data() as StoredTidalAuth)
+      : null;
 
     const store = new LocalLibraryStore({
       mode: 'memory',
@@ -231,6 +259,8 @@ export class FirestoreBackend implements UserStorePersistence {
         playlists,
         checkpoints,
         youtubeAuth,
+        spotifyAuth,
+        tidalAuth,
       },
     });
     // Clear initial normalization dirty flags unless something actually normalized
@@ -249,6 +279,8 @@ export class FirestoreBackend implements UserStorePersistence {
       !dirty.playlists &&
       !dirty.checkpoints &&
       !dirty.youtubeAuth &&
+      !dirty.spotifyAuth &&
+      !dirty.tidalAuth &&
       dirty.retiredShareIds.length === 0
     ) {
       return;
@@ -330,6 +362,38 @@ export class FirestoreBackend implements UserStorePersistence {
           data: stripUndefinedDeep({
             ...snapshot.youtubeAuth,
             updatedAt: snapshot.youtubeAuth.updatedAt || new Date().toISOString(),
+          }),
+        });
+      } else {
+        ops.push({ kind: 'delete', ref: authRef });
+      }
+    }
+
+    if (dirty.spotifyAuth) {
+      const authRef = this.db.collection('server_spotify_auth').doc(uid);
+      if (snapshot.spotifyAuth) {
+        ops.push({
+          kind: 'set',
+          ref: authRef,
+          data: stripUndefinedDeep({
+            ...snapshot.spotifyAuth,
+            updatedAt: snapshot.spotifyAuth.updatedAt || new Date().toISOString(),
+          }),
+        });
+      } else {
+        ops.push({ kind: 'delete', ref: authRef });
+      }
+    }
+
+    if (dirty.tidalAuth) {
+      const authRef = this.db.collection('server_tidal_auth').doc(uid);
+      if (snapshot.tidalAuth) {
+        ops.push({
+          kind: 'set',
+          ref: authRef,
+          data: stripUndefinedDeep({
+            ...snapshot.tidalAuth,
+            updatedAt: snapshot.tidalAuth.updatedAt || new Date().toISOString(),
           }),
         });
       } else {
@@ -420,22 +484,31 @@ export class FirestoreBackend implements UserStorePersistence {
     state: string,
     uid: string,
     expiresAtMs: number,
+    codeVerifier?: string,
   ): Promise<void> {
-    await this.db.collection('server_oauth_states').doc(state).set({
-      uid,
-      expiresAtMs,
-      updatedAt: new Date().toISOString(),
-    });
+    await this.db
+      .collection('server_oauth_states')
+      .doc(state)
+      .set(
+        stripUndefinedDeep({
+          uid,
+          expiresAtMs,
+          ...(codeVerifier ? { codeVerifier } : {}),
+          updatedAt: new Date().toISOString(),
+        }),
+      );
   }
 
-  async consumeOAuthState(state: string): Promise<string | null> {
+  async consumeOAuthStateDetail(
+    state: string,
+  ): Promise<ConsumedOAuthState | null> {
     if (!state) return null;
     const ref = this.db.collection('server_oauth_states').doc(state);
     const snap = await ref.get();
     if (!snap.exists) return null;
     await ref.delete();
     const data = snap.data() as
-      | { uid?: string; expiresAtMs?: number }
+      | { uid?: string; expiresAtMs?: number; codeVerifier?: string }
       | undefined;
     if (
       !data?.uid ||
@@ -444,7 +517,17 @@ export class FirestoreBackend implements UserStorePersistence {
     ) {
       return null;
     }
-    return data.uid;
+    return {
+      uid: data.uid,
+      ...(typeof data.codeVerifier === 'string' && data.codeVerifier
+        ? { codeVerifier: data.codeVerifier }
+        : {}),
+    };
+  }
+
+  async consumeOAuthState(state: string): Promise<string | null> {
+    const detail = await this.consumeOAuthStateDetail(state);
+    return detail?.uid ?? null;
   }
 
   async loadQuotaLedger(): Promise<QuotaLedger> {

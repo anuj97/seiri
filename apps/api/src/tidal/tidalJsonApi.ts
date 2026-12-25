@@ -1,12 +1,11 @@
 import type {
   CanonicalTrack,
+  HydratedTidalTrack,
   MatchConfidenceTier,
-  RemoteTidalTrackSnapshot,
   TidalAccessType,
   TidalMatchCandidate,
   TidalPlaylistSummary,
-} from '../types/playlist';
-import { toTidalPlaylistUrl, toTidalTrackUrl } from './tidalConfig';
+} from '@seiri/shared';
 
 export interface JsonApiResourceIdentifier {
   id: string;
@@ -33,8 +32,26 @@ export interface TidalArtworkFile {
   };
 }
 
-export interface HydratedTidalTrack extends RemoteTidalTrackSnapshot {
-  popularity: number;
+export function toTidalTrackUrl(trackId: string): string {
+  return `https://listen.tidal.com/track/${encodeURIComponent(trackId)}`;
+}
+
+export function toTidalPlaylistUrl(playlistId: string): string {
+  return `https://listen.tidal.com/playlist/${encodeURIComponent(playlistId)}`;
+}
+
+export function parseTidalTrackId(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d{4,20}$/.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const match = parsed.pathname.match(/\/(?:browse\/)?track\/(\d{4,20})/i);
+    if (match) return match[1];
+  } catch {
+    // not a URL
+  }
+  return null;
 }
 
 export function parseTidalIsoDurationMs(
@@ -54,9 +71,6 @@ export function parseTidalIsoDurationMs(
   );
 }
 
-/**
- * Extracts `page[cursor]` from a TIDAL JSON:API `links.next` URI.
- */
 export function extractCursorFromNextLink(
   nextLink: string | null | undefined,
 ): string | null {
@@ -102,15 +116,15 @@ export function selectBestArtworkUrl(
   const files = attrs?.files;
   if (!Array.isArray(files) || files.length === 0) return null;
 
-  const validFiles = files.filter((file) => typeof file?.href === 'string' && file.href);
+  const validFiles = files.filter(
+    (file) => typeof file?.href === 'string' && file.href,
+  );
   if (validFiles.length === 0) return null;
 
   const sorted = [...validFiles].sort((a, b) => {
     const aSize = a.meta?.width ?? a.meta?.height ?? 0;
     const bSize = b.meta?.width ?? b.meta?.height ?? 0;
-    const aDist = Math.abs(aSize - preferredSize);
-    const bDist = Math.abs(bSize - preferredSize);
-    return aDist - bDist;
+    return Math.abs(aSize - preferredSize) - Math.abs(bSize - preferredSize);
   });
 
   return sorted[0]?.href ?? null;
@@ -216,8 +230,6 @@ export function resolveTrackFromJsonApi(
   };
 }
 
-// ---- Catalog Candidate Scoring (ISRC-First + Metadata Scoring) ----
-
 const VARIANT_PENALTY_TERMS = [
   'karaoke',
   'instrumental',
@@ -280,7 +292,6 @@ export function scoreTidalCandidate(
   track: CanonicalTrack,
   candidate: HydratedTidalTrack,
 ): TidalMatchCandidate {
-  // Exact ISRC match is definitive across Spotify <-> Local <-> TIDAL
   if (
     track.isrc &&
     candidate.isrc &&
@@ -309,7 +320,6 @@ export function scoreTidalCandidate(
   const targetTitleNorm = normalizeComparable(targetTitle);
   const candidateTitleNorm = normalizeComparable(candidateTitle);
 
-  // 1. Title similarity (0 .. 0.44)
   let titleSim = diceTokenOverlap(targetTitle, candidateTitle);
   if (targetTitleNorm && targetTitleNorm === candidateTitleNorm) {
     titleSim = 1;
@@ -324,7 +334,6 @@ export function scoreTidalCandidate(
   const titleScore = titleSim * 0.44;
   if (titleSim >= 0.85) reasons.push('strong title match');
 
-  // 2. Artist similarity (0 .. 0.30)
   const candArtistJoined = candidate.artists.join(' ');
   const candArtistNorm = normalizeComparable(candArtistJoined);
   let bestArtistSim = 0;
@@ -345,7 +354,6 @@ export function scoreTidalCandidate(
   const artistScore = bestArtistSim * 0.3;
   if (bestArtistSim >= 0.8) reasons.push('artist match');
 
-  // 3. Duration closeness (0 .. 0.18, or penalty)
   let durationScore = 0.08;
   if (track.durationMs > 0 && candidate.durationMs > 0) {
     const diffSec = Math.abs(track.durationMs - candidate.durationMs) / 1000;
@@ -366,7 +374,6 @@ export function scoreTidalCandidate(
     }
   }
 
-  // 4. Album / Explicit / Popularity tie-breakers (0 .. 0.08)
   let bonus = 0;
   if (track.album && candidate.album) {
     const albumSim = diceTokenOverlap(
@@ -385,7 +392,6 @@ export function scoreTidalCandidate(
     bonus += Math.min(0.015, candidate.popularity * 0.015);
   }
 
-  // 5. Variant penalty
   let penalty = 0;
   const trackLower = track.title.toLowerCase();
   const candLower = candidate.title.toLowerCase();
@@ -416,10 +422,6 @@ export function scoreTidalCandidate(
   };
 }
 
-/**
- * Picks the best TIDAL edition when multiple tracks match the same ISRC
- * (preferring matching explicit flag, closest album title, and highest popularity).
- */
 export function pickBestIsrcEdition(
   track: CanonicalTrack,
   editions: HydratedTidalTrack[],

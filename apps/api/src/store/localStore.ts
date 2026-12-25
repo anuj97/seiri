@@ -15,12 +15,14 @@ import type {
   ProviderSyncState,
   PublicPlaylistView,
   PublicTrackSummary,
+  SpotifyAccountProfile,
   SpotifyPlaylistLink,
   SpotifyTrackBinding,
   SyncCheckpoint,
   SyncProvider,
   TidalPlaylistLink,
   TidalTrackBinding,
+  TidalUserProfile,
   UpdateLocalPlaylistInput,
   YouTubePlaylistLink,
   YouTubeTrackBinding,
@@ -43,11 +45,35 @@ export interface StoredYouTubeAuth {
   updatedAt: string;
 }
 
+export interface StoredSpotifyAuth {
+  tokens: {
+    accessToken: string;
+    refreshToken?: string | null;
+    expiresAtMs: number;
+    scope?: string;
+  };
+  user: SpotifyAccountProfile;
+  updatedAt: string;
+}
+
+export interface StoredTidalAuth {
+  tokens: {
+    accessToken: string;
+    refreshToken?: string | null;
+    expiresAtMs: number;
+    scope?: string;
+  };
+  user: TidalUserProfile;
+  updatedAt: string;
+}
+
 export interface StoreSnapshot {
   tracks: Record<string, CanonicalTrack>;
   playlists: Record<string, LocalPlaylist>;
   checkpoints: Record<string, SyncCheckpoint>;
   youtubeAuth?: StoredYouTubeAuth | null;
+  spotifyAuth?: StoredSpotifyAuth | null;
+  tidalAuth?: StoredTidalAuth | null;
 }
 
 export interface StoreDirtyFlags {
@@ -55,6 +81,8 @@ export interface StoreDirtyFlags {
   playlists: boolean;
   checkpoints: boolean;
   youtubeAuth: boolean;
+  spotifyAuth: boolean;
+  tidalAuth: boolean;
   dirtyTrackIds: string[];
   deletedTrackIds: string[];
   dirtyPlaylistIds: string[];
@@ -105,6 +133,8 @@ export class LocalLibraryStore {
   private readonly playlistsPath: string;
   private readonly checkpointsPath: string;
   private readonly youtubeAuthPath: string;
+  private readonly spotifyAuthPath: string;
+  private readonly tidalAuthPath: string;
 
   private state: StoreSnapshot;
   private dirtyTrackIds = new Set<string>();
@@ -115,6 +145,8 @@ export class LocalLibraryStore {
   private deletedCheckpointIds = new Set<string>();
   private retiredShareIds = new Set<string>();
   private youtubeAuthDirty = false;
+  private spotifyAuthDirty = false;
+  private tidalAuthDirty = false;
   private spotifyUriIndex = new Map<string, string>();
   private isrcIndex = new Map<string, string>();
   private youtubeVideoIndex = new Map<string, string>();
@@ -130,6 +162,8 @@ export class LocalLibraryStore {
       this.playlistsPath = path.join(dataDirOrOptions, 'playlists.json');
       this.checkpointsPath = path.join(dataDirOrOptions, 'checkpoints.json');
       this.youtubeAuthPath = path.join(dataDirOrOptions, 'youtube-auth.json');
+      this.spotifyAuthPath = path.join(dataDirOrOptions, 'spotify-auth.json');
+      this.tidalAuthPath = path.join(dataDirOrOptions, 'tidal-auth.json');
 
       this.state = {
         tracks: readJsonIfExists<Record<string, CanonicalTrack>>(
@@ -152,11 +186,15 @@ export class LocalLibraryStore {
       this.playlistsPath = '';
       this.checkpointsPath = '';
       this.youtubeAuthPath = '';
+      this.spotifyAuthPath = '';
+      this.tidalAuthPath = '';
       this.state = {
         tracks: { ...(dataDirOrOptions.initialState?.tracks ?? {}) },
         playlists: { ...(dataDirOrOptions.initialState?.playlists ?? {}) },
         checkpoints: { ...(dataDirOrOptions.initialState?.checkpoints ?? {}) },
         youtubeAuth: dataDirOrOptions.initialState?.youtubeAuth ?? null,
+        spotifyAuth: dataDirOrOptions.initialState?.spotifyAuth ?? null,
+        tidalAuth: dataDirOrOptions.initialState?.tidalAuth ?? null,
       };
     }
     this.normalizeStoredYouTubeUrls();
@@ -169,6 +207,8 @@ export class LocalLibraryStore {
       playlists: this.state.playlists,
       checkpoints: this.state.checkpoints,
       youtubeAuth: this.state.youtubeAuth ?? null,
+      spotifyAuth: this.state.spotifyAuth ?? null,
+      tidalAuth: this.state.tidalAuth ?? null,
     };
   }
 
@@ -181,6 +221,8 @@ export class LocalLibraryStore {
     const deletedCheckpointIds = Array.from(this.deletedCheckpointIds);
     const retiredShareIds = Array.from(this.retiredShareIds);
     const youtubeAuth = this.youtubeAuthDirty;
+    const spotifyAuth = this.spotifyAuthDirty;
+    const tidalAuth = this.tidalAuthDirty;
 
     this.dirtyTrackIds.clear();
     this.deletedTrackIds.clear();
@@ -190,6 +232,8 @@ export class LocalLibraryStore {
     this.deletedCheckpointIds.clear();
     this.retiredShareIds.clear();
     this.youtubeAuthDirty = false;
+    this.spotifyAuthDirty = false;
+    this.tidalAuthDirty = false;
 
     return {
       tracks: dirtyTrackIds.length > 0 || deletedTrackIds.length > 0,
@@ -197,6 +241,8 @@ export class LocalLibraryStore {
       checkpoints:
         dirtyCheckpointIds.length > 0 || deletedCheckpointIds.length > 0,
       youtubeAuth,
+      spotifyAuth,
+      tidalAuth,
       dirtyTrackIds,
       deletedTrackIds,
       dirtyPlaylistIds,
@@ -358,6 +404,70 @@ export class LocalLibraryStore {
     }
     if (fs.existsSync(this.youtubeAuthPath)) {
       fs.unlinkSync(this.youtubeAuthPath);
+    }
+  }
+
+  // ---- Spotify OAuth Token Storage (strictly 0600 local file or server-only Firestore) ----
+
+  getSpotifyAuth(): StoredSpotifyAuth | null {
+    if (this.memoryOnly) {
+      return this.state.spotifyAuth ?? null;
+    }
+    return readJsonIfExists<StoredSpotifyAuth | null>(
+      this.spotifyAuthPath,
+      null,
+    );
+  }
+
+  saveSpotifyAuth(auth: StoredSpotifyAuth): void {
+    this.spotifyAuthDirty = true;
+    if (this.memoryOnly) {
+      this.state.spotifyAuth = auth;
+      return;
+    }
+    writeJsonAtomic(this.spotifyAuthPath, auth, 0o600);
+  }
+
+  clearSpotifyAuth(): void {
+    this.spotifyAuthDirty = true;
+    if (this.memoryOnly) {
+      this.state.spotifyAuth = null;
+      return;
+    }
+    if (fs.existsSync(this.spotifyAuthPath)) {
+      fs.unlinkSync(this.spotifyAuthPath);
+    }
+  }
+
+  // ---- TIDAL OAuth Token Storage (strictly 0600 local file or server-only Firestore) ----
+
+  getTidalAuth(): StoredTidalAuth | null {
+    if (this.memoryOnly) {
+      return this.state.tidalAuth ?? null;
+    }
+    return readJsonIfExists<StoredTidalAuth | null>(
+      this.tidalAuthPath,
+      null,
+    );
+  }
+
+  saveTidalAuth(auth: StoredTidalAuth): void {
+    this.tidalAuthDirty = true;
+    if (this.memoryOnly) {
+      this.state.tidalAuth = auth;
+      return;
+    }
+    writeJsonAtomic(this.tidalAuthPath, auth, 0o600);
+  }
+
+  clearTidalAuth(): void {
+    this.tidalAuthDirty = true;
+    if (this.memoryOnly) {
+      this.state.tidalAuth = null;
+      return;
+    }
+    if (fs.existsSync(this.tidalAuthPath)) {
+      fs.unlinkSync(this.tidalAuthPath);
     }
   }
 

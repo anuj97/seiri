@@ -14,8 +14,8 @@ import { AppleMusicIcon } from './AppleMusicIcon';
 import type {
   AppleMusicUserProfile,
   QuotaStatus,
-  TidalUserProfile,
-  UserProfile,
+  SpotifyAuthStatus,
+  TidalAuthStatus,
   YouTubeAuthStatus,
 } from '../types/playlist';
 
@@ -33,9 +33,9 @@ interface TopBarProps {
   isSigningIn?: boolean;
   onSignIn?: () => void;
   onSignOut?: () => void;
-  spotifyUser: UserProfile | null;
+  spotifyAuth: SpotifyAuthStatus | null;
   youtubeAuth: YouTubeAuthStatus | null;
-  tidalUser: TidalUserProfile | null;
+  tidalAuth: TidalAuthStatus | null;
   appleMusicUser?: AppleMusicUserProfile | null;
   quotaStatus: QuotaStatus | null;
   isRefreshing: boolean;
@@ -58,9 +58,9 @@ export function TopBar({
   isSigningIn = false,
   onSignIn,
   onSignOut,
-  spotifyUser,
+  spotifyAuth,
   youtubeAuth,
-  tidalUser,
+  tidalAuth,
   appleMusicUser = null,
   quotaStatus,
   isRefreshing,
@@ -158,15 +158,17 @@ export function TopBar({
         ) : null}
 
         {/* Spotify Connection Pill */}
-        {spotifyUser ? (
+        {spotifyAuth?.connected ? (
           <div className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-[#1ed760]/10 border border-[#1ed760]/25 text-xs">
             <span className="w-2 h-2 rounded-full bg-[#1ed760] shrink-0" />
             <span className="text-[#1ed760] font-medium hidden md:inline">
               Spotify
             </span>
-            <span className="text-zinc-200 max-w-[100px] truncate hidden lg:inline">
-              · {spotifyUser.display_name || spotifyUser.id}
-            </span>
+            {spotifyAuth.user && (
+              <span className="text-zinc-200 max-w-[100px] truncate hidden lg:inline">
+                · {spotifyAuth.user.displayName || spotifyAuth.user.id}
+              </span>
+            )}
             <button
               type="button"
               onClick={onDisconnectSpotify}
@@ -176,6 +178,15 @@ export function TopBar({
               <LogOut className="w-3 h-3" />
             </button>
           </div>
+        ) : spotifyAuth?.expired ? (
+          <button
+            type="button"
+            onClick={onOpenConnectSpotify}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-xs font-semibold text-amber-200 transition-colors cursor-pointer"
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            Reconnect Spotify
+          </button>
         ) : (
           <button
             type="button"
@@ -242,21 +253,25 @@ export function TopBar({
         )}
 
         {/* TIDAL Connection Pill */}
-        {tidalUser ? (
+        {tidalAuth?.connected ? (
           <div
-            title={`TIDAL connected via official OpenAPI v2 (${tidalUser.countryCode})`}
+            title={`TIDAL connected via official OpenAPI v2 (${tidalAuth.user?.countryCode ?? 'US'})`}
             className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-cyan-500/12 border border-cyan-400/30 text-xs"
           >
             <TidalIcon className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
             <span className="text-cyan-200 font-medium hidden md:inline">
               TIDAL
             </span>
-            <span className="text-zinc-300 max-w-[100px] truncate hidden xl:inline">
-              · {tidalUser.username}
-            </span>
-            <span className="hidden lg:inline font-mono text-[10px] px-1.5 py-0.5 rounded-full bg-black/30 text-zinc-300">
-              {tidalUser.countryCode}
-            </span>
+            {tidalAuth.user && (
+              <>
+                <span className="text-zinc-300 max-w-[100px] truncate hidden xl:inline">
+                  · {tidalAuth.user.username}
+                </span>
+                <span className="hidden lg:inline font-mono text-[10px] px-1.5 py-0.5 rounded-full bg-black/30 text-zinc-300">
+                  {tidalAuth.user.countryCode}
+                </span>
+              </>
+            )}
             <button
               type="button"
               onClick={onDisconnectTidal}
@@ -266,6 +281,15 @@ export function TopBar({
               <LogOut className="w-3 h-3" />
             </button>
           </div>
+        ) : tidalAuth?.expired ? (
+          <button
+            type="button"
+            onClick={onOpenConnectTidal}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-xs font-semibold text-amber-200 transition-colors cursor-pointer"
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            Reconnect TIDAL
+          </button>
         ) : (
           <button
             type="button"

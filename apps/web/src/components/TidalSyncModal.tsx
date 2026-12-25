@@ -12,20 +12,12 @@ import {
 } from 'lucide-react';
 import { TidalIcon } from './TidalIcon';
 import { seiriApi } from '../lib/seiriApiClient';
-import { parseTidalTrackId } from '../lib/tidalConfig';
-import {
-  pickBestIsrcEdition,
-  scoreTidalCandidate,
-  type HydratedTidalTrack,
-} from '../lib/tidalJsonApi';
-import type { TidalPlaylistService } from '../lib/tidalService';
 import type {
-  CanonicalTrack,
   HydratedLocalPlaylist,
-  RemoteTidalTrackSnapshot,
   SyncDirection,
   TidalMatchCandidate,
   TidalPlaylistSummary,
+  TidalResolveReviewItem,
   TidalSyncPlan,
   TidalUserProfile,
   TidalWritableAccessType,
@@ -35,24 +27,16 @@ interface TidalSyncModalProps {
   open: boolean;
   initialDirection: SyncDirection;
   playlist: HydratedLocalPlaylist;
-  tidalService: TidalPlaylistService;
   tidalUser: TidalUserProfile;
   tidalPlaylists: TidalPlaylistSummary[];
   onClose: () => void;
   onSyncCompleted: (updatedPlaylist: HydratedLocalPlaylist) => Promise<void>;
 }
 
-interface ReviewItem {
-  track: CanonicalTrack;
-  candidates: TidalMatchCandidate[];
-  selectedCandidateId: string | null;
-}
-
 export function TidalSyncModal({
   open,
   initialDirection,
   playlist,
-  tidalService,
   tidalUser,
   tidalPlaylists,
   onClose,
@@ -68,14 +52,10 @@ export function TidalSyncModal({
   const [removeMissingRemote, setRemoveMissingRemote] = useState(true);
 
   const [plan, setPlan] = useState<TidalSyncPlan | null>(null);
-  const [remoteTracks, setRemoteTracks] = useState<RemoteTidalTrackSnapshot[]>(
-    [],
-  );
-  const [remoteLastModifiedAt, setRemoteLastModifiedAt] = useState('');
   const [isPlanning, setIsPlanning] = useState(false);
   const [isResolvingTidal, setIsResolvingTidal] = useState(false);
   const [resolveSummary, setResolveSummary] = useState<string | null>(null);
-  const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
+  const [reviewItems, setReviewItems] = useState<TidalResolveReviewItem[]>([]);
   const [manualInputs, setManualInputs] = useState<Record<string, string>>({});
   const [pinningTrackId, setPinningTrackId] = useState<string | null>(null);
 
@@ -119,24 +99,11 @@ export function TidalSyncModal({
         ? null
         : tidalPlaylists.find((p) => p.id === targetPlaylistId) ?? null;
 
-      let fetchedRemote: RemoteTidalTrackSnapshot[] = [];
-      let modifiedAt = targetMeta?.lastModifiedAt ?? '';
-      if (!isNew && targetPlaylistId) {
-        fetchedRemote = await tidalService.getPlaylistTracks(
-          targetPlaylistId,
-          tidalUser.countryCode,
-        );
-      }
-
-      setRemoteTracks(fetchedRemote);
-      setRemoteLastModifiedAt(modifiedAt);
-
       const nextPlan = await seiriApi.planTidalSync({
         localPlaylistId: playlist.id,
         direction,
         tidalPlaylistId: isNew ? null : targetPlaylistId,
         tidalPlaylistName: targetMeta?.name ?? null,
-        remoteTracks: fetchedRemote,
       });
 
       setPlan(nextPlan);
@@ -155,14 +122,7 @@ export function TidalSyncModal({
     } finally {
       setIsPlanning(false);
     }
-  }, [
-    playlist.id,
-    direction,
-    targetPlaylistId,
-    tidalPlaylists,
-    tidalService,
-    tidalUser.countryCode,
-  ]);
+  }, [playlist.id, direction, targetPlaylistId, tidalPlaylists]);
 
   useEffect(() => {
     if (!open) return;
@@ -173,7 +133,7 @@ export function TidalSyncModal({
 
   const pinHydratedTidalTrack = async (
     trackId: string,
-    match: HydratedTidalTrack | TidalMatchCandidate,
+    match: TidalMatchCandidate,
     matchedBy: 'cross-link' | 'search' | 'manual',
     confidence: number,
   ) => {
@@ -193,9 +153,9 @@ export function TidalSyncModal({
   };
 
   /**
-   * 2-stage official TIDAL track resolution:
-   * 1) Batched ISRC lookup (`GET /tracks?filter[isrc]=...`, 20 ISRCs/req) -> 100% exact matches!
-   * 2) Official catalog search (`GET /searchResults`) + metadata scoring for tracks without ISRC hits.
+   * 2-stage official TIDAL track resolution executed server-side:
+   * 1) Batched ISRC lookup (`GET /tracks?filter[isrc]=...`, 20 ISRCs/req)
+   * 2) Official catalog search + metadata scoring for tracks without ISRC hits.
    */
   const handleResolveUnmappedViaTidal = async () => {
     if (!plan || plan.unmappedLocalTracks.length === 0 || isResolvingTidal) {
@@ -207,81 +167,17 @@ export function TidalSyncModal({
     setResolveSummary(null);
 
     try {
-      const unmapped = plan.unmappedLocalTracks;
-      const isrcs = unmapped
-        .map((track) => track.isrc?.trim().toUpperCase())
-        .filter((code): code is string => Boolean(code && code.length >= 8));
-
-      let isrcMatchedCount = 0;
-      let searchMatchedCount = 0;
-      const remainingForSearch: CanonicalTrack[] = [];
-
-      // Stage 1: Batched ISRC lookup
-      const isrcMap =
-        isrcs.length > 0
-          ? await tidalService.lookupTracksByIsrc(isrcs, tidalUser.countryCode)
-          : new Map<string, HydratedTidalTrack[]>();
-
-      for (const track of unmapped) {
-        const key = track.isrc?.trim().toUpperCase();
-        const editions = key ? isrcMap.get(key) : undefined;
-        const bestEdition = editions
-          ? pickBestIsrcEdition(track, editions)
-          : null;
-
-        if (bestEdition) {
-          await pinHydratedTidalTrack(track.id, bestEdition, 'cross-link', 1);
-          isrcMatchedCount += 1;
-        } else {
-          remainingForSearch.push(track);
-        }
-      }
-
-      // Stage 2: Official catalog search fallback for tracks without an ISRC match
-      const needsReview: ReviewItem[] = [];
-      for (const track of remainingForSearch) {
-        const query = `${track.artists[0] ?? ''} ${track.title}`.trim();
-        if (!query) {
-          needsReview.push({
-            track,
-            candidates: [],
-            selectedCandidateId: null,
-          });
-          continue;
-        }
-
-        const rawCandidates = await tidalService.searchTracks(
-          query,
-          tidalUser.countryCode,
-          5,
-        );
-        const scored = rawCandidates
-          .map((cand) => scoreTidalCandidate(track, cand))
-          .sort((a, b) => b.score - a.score);
-
-        const top = scored[0];
-        if (top && top.score >= 0.78) {
-          await pinHydratedTidalTrack(track.id, top, 'search', top.score);
-          searchMatchedCount += 1;
-        } else {
-          needsReview.push({
-            track,
-            candidates: scored.slice(0, 4),
-            selectedCandidateId: top && top.score >= 0.5 ? top.id : null,
-          });
-        }
-      }
-
-      setReviewItems(needsReview);
+      const result = await seiriApi.resolveUnmappedTidalTracks(playlist.id);
+      setReviewItems(result.reviewItems);
       const summaryParts: string[] = [];
-      if (isrcMatchedCount > 0) {
-        summaryParts.push(`${isrcMatchedCount} exact ISRC`);
+      if (result.isrcMatchedCount > 0) {
+        summaryParts.push(`${result.isrcMatchedCount} exact ISRC`);
       }
-      if (searchMatchedCount > 0) {
-        summaryParts.push(`${searchMatchedCount} catalog search`);
+      if (result.searchMatchedCount > 0) {
+        summaryParts.push(`${result.searchMatchedCount} catalog search`);
       }
-      if (needsReview.length > 0) {
-        summaryParts.push(`${needsReview.length} need review`);
+      if (result.reviewItems.length > 0) {
+        summaryParts.push(`${result.reviewItems.length} need review`);
       }
       setResolveSummary(
         summaryParts.length > 0
@@ -321,32 +217,16 @@ export function TidalSyncModal({
   const handlePinManualTidalUrl = async (trackId: string) => {
     const raw = manualInputs[trackId]?.trim();
     if (!raw) return;
-    const parsedId = parseTidalTrackId(raw);
-    if (!parsedId) {
-      setError(
-        'Enter a valid TIDAL track URL (e.g. https://listen.tidal.com/track/123456) or numeric track ID.',
-      );
-      return;
-    }
 
     setPinningTrackId(trackId);
     setError(null);
     try {
-      const map = await tidalService.getTracksByIds(
-        [parsedId],
-        tidalUser.countryCode,
-      );
-      const found = map.get(parsedId);
-      if (found) {
-        await pinHydratedTidalTrack(trackId, found, 'manual', 1);
-      } else {
-        await seiriApi.pinTidalToTrack({
-          trackId,
-          id: parsedId,
-          matchedBy: 'manual',
-          confidence: 1,
-        });
-      }
+      await seiriApi.pinTidalToTrack({
+        trackId,
+        urlOrId: raw,
+        matchedBy: 'manual',
+        confidence: 1,
+      });
       setReviewItems((prev) => prev.filter((item) => item.track.id !== trackId));
       setManualInputs((prev) => ({ ...prev, [trackId]: '' }));
       await computePlan();
@@ -363,133 +243,15 @@ export function TidalSyncModal({
     if (!plan || isExecuting) return;
     setIsExecuting(true);
     setError(null);
-    setProgressText('Preparing TIDAL push…');
+    setProgressText('Syncing playlist to TIDAL…');
 
     try {
-      const isNew = targetPlaylistId === '__new__';
-      let targetMeta = isNew
-        ? null
-        : tidalPlaylists.find((p) => p.id === targetPlaylistId) ?? null;
-
-      if (!targetMeta) {
-        setProgressText(`Creating TIDAL playlist “${playlist.name}”…`);
-        targetMeta = await tidalService.createPlaylist({
-          name: playlist.name,
-          description: playlist.description,
-          accessType: newAccessType,
-        });
-      } else if (
-        targetMeta.name !== playlist.name ||
-        targetMeta.description !== playlist.description
-      ) {
-        setProgressText('Updating TIDAL playlist details…');
-        await tidalService.updatePlaylistDetails(targetMeta.id, {
-          name: playlist.name,
-          description: playlist.description,
-        });
-      }
-
-      // 1. Remove remote items not in Local (using exact TIDAL meta.itemId)
-      if (!isNew && removeMissingRemote && plan.diff.toPushRemove.length > 0) {
-        const remoteByMetaItemId = new Map(
-          remoteTracks
-            .filter((t) => Boolean(t.metaItemId))
-            .map((t) => [t.metaItemId!, t]),
-        );
-
-        const toRemove = plan.diff.toPushRemove
-          .map((item) => {
-            if (!item.remoteTrackId || !item.remoteItemId) return null;
-            // Ensure we have a real TIDAL meta.itemId rather than a synthetic fallback
-            const verified = remoteByMetaItemId.get(item.remoteItemId);
-            if (!verified?.metaItemId) return null;
-            return {
-              id: verified.id,
-              metaItemId: verified.metaItemId,
-            };
-          })
-          .filter(
-            (entry): entry is { id: string; metaItemId: string } =>
-              Boolean(entry),
-          );
-
-        if (toRemove.length > 0) {
-          setProgressText(`Removing ${toRemove.length} tracks from TIDAL…`);
-          await tidalService.removeTracks(
-            targetMeta.id,
-            toRemove,
-            (done, total) =>
-              setProgressText(`Removed ${done}/${total} tracks from TIDAL…`),
-          );
-        }
-      }
-
-      // 2. Add missing Local tracks in 20-track official batches
-      const idsToAdd = isNew
-        ? playlist.hydratedItems
-            .map(
-              (entry) =>
-                plan.resolvedLocalTidalIds[entry.trackId] ??
-                entry.track.tidal?.id ??
-                null,
-            )
-            .filter((id): id is string => Boolean(id))
-        : plan.diff.toPushAdd
-            .map((item) =>
-              item.trackId
-                ? (plan.resolvedLocalTidalIds[item.trackId] ??
-                  item.track?.tidal?.id ??
-                  null)
-                : null,
-            )
-            .filter((id): id is string => Boolean(id));
-
-      if (idsToAdd.length > 0) {
-        setProgressText(`Adding ${idsToAdd.length} tracks to TIDAL…`);
-        await tidalService.addTracks(targetMeta.id, idsToAdd, (done, total) =>
-          setProgressText(`Added ${done}/${total} tracks to TIDAL…`),
-        );
-      }
-
-      // 3. Re-read final remote state (with safe fallback) and commit sync baseline locally
-      setProgressText('Recording sync checkpoint locally…');
-      let finalMeta = targetMeta;
-      let finalTrackIds: string[] = [];
-
-      try {
-        const refreshedMeta = await tidalService.getPlaylist(
-          targetMeta.id,
-          tidalUser.countryCode,
-        );
-        if (refreshedMeta) finalMeta = refreshedMeta;
-        const finalTracks = await tidalService.getPlaylistTracks(
-          targetMeta.id,
-          tidalUser.countryCode,
-        );
-        finalTrackIds = finalTracks.map((t) => t.id);
-      } catch {
-        // Fall back to expected local resolved track IDs
-      }
-
-      if (finalTrackIds.length === 0) {
-        finalTrackIds = playlist.hydratedItems
-          .map(
-            (entry) =>
-              plan.resolvedLocalTidalIds[entry.trackId] ??
-              entry.track.tidal?.id ??
-              null,
-          )
-          .filter((id): id is string => Boolean(id));
-      }
-
-      const committed = await seiriApi.commitTidalPush({
+      const committed = await seiriApi.pushTidalSync({
         localPlaylistId: playlist.id,
-        tidalPlaylistId: targetMeta.id,
-        tidalName: playlist.name,
-        externalUrl: finalMeta.externalUrl,
-        accessType: finalMeta.accessType,
-        lastModifiedAt: finalMeta.lastModifiedAt || new Date().toISOString(),
-        pushedTrackIds: finalTrackIds,
+        targetTidalPlaylistId:
+          targetPlaylistId === '__new__' ? null : targetPlaylistId,
+        accessType: newAccessType,
+        removeMissingRemote,
       });
 
       await onSyncCompleted(committed.playlist);
@@ -504,30 +266,14 @@ export function TidalSyncModal({
 
   const handleExecutePull = async () => {
     if (!plan || !plan.tidalPlaylistId || isExecuting) return;
-    const targetMeta = tidalPlaylists.find(
-      (p) => p.id === plan.tidalPlaylistId,
-    );
-    if (!targetMeta) return;
-
     setIsExecuting(true);
     setError(null);
     try {
-      const tracksToAdd = remoteTracks.filter((track) =>
-        selectedPullAddIds.has(track.id),
-      );
-      const committed = await seiriApi.commitTidalPull({
+      const committed = await seiriApi.pullTidalSync({
         localPlaylistId: playlist.id,
-        tidalPlaylistId: targetMeta.id,
-        tidalName: targetMeta.name,
-        externalUrl: targetMeta.externalUrl,
-        accessType: targetMeta.accessType,
-        lastModifiedAt:
-          remoteLastModifiedAt ||
-          targetMeta.lastModifiedAt ||
-          new Date().toISOString(),
-        addTracks: tracksToAdd,
+        tidalPlaylistId: plan.tidalPlaylistId,
+        addTrackIds: Array.from(selectedPullAddIds),
         removeEntryIds: Array.from(selectedPullRemoveEntryIds),
-        allRemoteTrackIds: remoteTracks.map((t) => t.id),
       });
 
       await onSyncCompleted(committed.playlist);
@@ -560,8 +306,8 @@ export function TidalSyncModal({
                 Sync with TIDAL · {playlist.name}
               </h2>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Official <code className="font-mono">@tidal-music/api</code> ·{' '}
-                Region <span className="font-mono text-zinc-300">{tidalUser.countryCode}</span>{' '}
+                Official TIDAL OpenAPI v2 · Region{' '}
+                <span className="font-mono text-zinc-300">{tidalUser.countryCode}</span>{' '}
                 · Local is source of truth
               </p>
             </div>

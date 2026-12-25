@@ -36,6 +36,26 @@ describe('Seiri Local-First App UI', () => {
         });
       }
 
+      if (url === '/api/spotify/auth/status') {
+        return jsonRes({
+          configured: false,
+          connected: false,
+          expired: false,
+          user: null,
+          redirectUri: 'https://127.0.0.1:5173/api/spotify/auth/callback',
+        });
+      }
+
+      if (url === '/api/tidal/auth/status') {
+        return jsonRes({
+          configured: false,
+          connected: false,
+          expired: false,
+          user: null,
+          redirectUri: 'https://127.0.0.1:5173/api/tidal/auth/callback',
+        });
+      }
+
       if (url === '/api/sync/quota') {
         return jsonRes({
           datePt: '2026-12-16',

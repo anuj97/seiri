@@ -10,10 +10,10 @@ import { YouTubeIcon } from './YouTubeIcon';
 import { TidalIcon } from './TidalIcon';
 import { AppleMusicIcon } from './AppleMusicIcon';
 import { formatDuration } from '../lib/playlistUtils';
-import type { HydratedTidalTrack } from '../lib/tidalJsonApi';
 import type { HydratedAppleMusicTrack } from '../lib/appleMusicService';
 import type {
   CanonicalTrack,
+  HydratedTidalTrack,
   SearchTrackResult,
   SearchTracksPage,
 } from '../types/playlist';

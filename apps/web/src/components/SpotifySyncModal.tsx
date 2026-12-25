@@ -9,23 +9,17 @@ import {
   X,
 } from 'lucide-react';
 import { seiriApi } from '../lib/seiriApiClient';
-import type { SpotifyPlaylistService } from '../lib/playlistService';
 import type {
   HydratedLocalPlaylist,
   PlaylistSummary,
-  RemoteSpotifyTrackSnapshot,
-  SearchTrackResult,
   SpotifySyncPlan,
   SyncDirection,
-  UserProfile,
 } from '../types/playlist';
 
 interface SpotifySyncModalProps {
   open: boolean;
   initialDirection: SyncDirection;
   playlist: HydratedLocalPlaylist;
-  spotifyService: SpotifyPlaylistService;
-  spotifyUser: UserProfile;
   spotifyPlaylists: PlaylistSummary[];
   onClose: () => void;
   onSyncCompleted: (updatedPlaylist: HydratedLocalPlaylist) => Promise<void>;
@@ -35,8 +29,6 @@ export function SpotifySyncModal({
   open,
   initialDirection,
   playlist,
-  spotifyService,
-  spotifyUser,
   spotifyPlaylists,
   onClose,
   onSyncCompleted,
@@ -47,10 +39,6 @@ export function SpotifySyncModal({
   );
 
   const [plan, setPlan] = useState<SpotifySyncPlan | null>(null);
-  const [remoteTracks, setRemoteTracks] = useState<RemoteSpotifyTrackSnapshot[]>(
-    [],
-  );
-  const [remoteSnapshotId, setRemoteSnapshotId] = useState('');
   const [isPlanning, setIsPlanning] = useState(false);
   const [isResolvingSpotify, setIsResolvingSpotify] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
@@ -62,9 +50,6 @@ export function SpotifySyncModal({
   const [selectedPullRemoveEntryIds, setSelectedPullRemoveEntryIds] = useState<
     Set<string>
   >(new Set());
-  const [matchedSpotifyByTrackId, setMatchedSpotifyByTrackId] = useState<
-    Record<string, SearchTrackResult>
-  >({});
 
   useEffect(() => {
     if (!open) return;
@@ -72,7 +57,6 @@ export function SpotifySyncModal({
     setTargetPlaylistId(playlist.links.spotify?.playlistId ?? '__new__');
     setPlan(null);
     setError(null);
-    setMatchedSpotifyByTrackId({});
   }, [open, initialDirection, playlist.id, playlist.links.spotify?.playlistId]);
 
   const computePlan = useCallback(async () => {
@@ -84,38 +68,11 @@ export function SpotifySyncModal({
         ? null
         : spotifyPlaylists.find((p) => p.id === targetPlaylistId) ?? null;
 
-      let fetchedRemote: RemoteSpotifyTrackSnapshot[] = [];
-      let snap = '';
-      if (!isNew && targetPlaylistId) {
-        const result = await spotifyService.getPlaylistTracks(targetPlaylistId);
-        snap = result.snapshotId;
-        fetchedRemote = result.items
-          .filter((item) => !item.isLocal)
-          .map((item) => ({
-            uri: item.uri,
-            id: item.id,
-            title: item.name,
-            artists: item.artists,
-            album: item.albumName,
-            durationMs: item.durationMs,
-            artworkUrl: item.albumImage,
-            explicit: item.explicit,
-            isrc: item.isrc ?? null,
-            releaseDate: item.releaseDate,
-            addedAt: item.addedAt,
-            externalUrl: item.externalUrl,
-          }));
-      }
-
-      setRemoteTracks(fetchedRemote);
-      setRemoteSnapshotId(snap);
-
       const nextPlan = await seiriApi.planSpotifySync({
         localPlaylistId: playlist.id,
         direction,
         spotifyPlaylistId: isNew ? null : targetPlaylistId,
         spotifyPlaylistName: targetMeta?.name ?? null,
-        remoteTracks: fetchedRemote,
       });
 
       setPlan(nextPlan);
@@ -134,7 +91,7 @@ export function SpotifySyncModal({
     } finally {
       setIsPlanning(false);
     }
-  }, [playlist.id, direction, targetPlaylistId, spotifyPlaylists, spotifyService]);
+  }, [playlist.id, direction, targetPlaylistId, spotifyPlaylists]);
 
   useEffect(() => {
     if (!open) return;
@@ -148,41 +105,7 @@ export function SpotifySyncModal({
     setIsResolvingSpotify(true);
     setError(null);
     try {
-      const matched: Record<string, SearchTrackResult> = {
-        ...matchedSpotifyByTrackId,
-      };
-      for (const track of plan.unmappedLocalTracks) {
-        let best: SearchTrackResult | undefined;
-        // Try exact ISRC query first (e.g. tracks imported from TIDAL!)
-        if (track.isrc) {
-          const isrcPage = await spotifyService.searchTracks(
-            `isrc:${track.isrc}`,
-            0,
-          );
-          best = isrcPage.items[0];
-        }
-        if (!best) {
-          const query = `${track.artists[0] ?? ''} ${track.title}`.trim();
-          const page = await spotifyService.searchTracks(query, 0);
-          best = page.items[0];
-        }
-        if (best) {
-          matched[track.id] = best;
-          await seiriApi.pinSpotifyToTrack({
-            trackId: track.id,
-            uri: best.uri,
-            id: best.id,
-            externalUrl: best.externalUrl,
-            isrc: track.isrc,
-            album: best.albumName,
-            artworkUrl: best.albumImage,
-            durationMs: best.durationMs,
-            artists: best.artists,
-            title: best.name,
-          });
-        }
-      }
-      setMatchedSpotifyByTrackId(matched);
+      await seiriApi.resolveUnmappedSpotifyTracks(playlist.id);
       await computePlan();
     } catch (err) {
       setError(
@@ -200,55 +123,11 @@ export function SpotifySyncModal({
     setIsExecuting(true);
     setError(null);
     try {
-      let targetMeta =
-        targetPlaylistId === '__new__'
-          ? null
-          : spotifyPlaylists.find((p) => p.id === targetPlaylistId) ?? null;
-
-      if (!targetMeta) {
-        targetMeta = await spotifyService.createPlaylist(spotifyUser.id, {
-          name: playlist.name,
-          description: playlist.description,
-          isPublic: playlist.visibility === 'public',
-          collaborative: false,
-        });
-      } else if (
-        targetMeta.canEditDetails &&
-        (targetMeta.name !== playlist.name ||
-          targetMeta.description !== playlist.description)
-      ) {
-        await spotifyService.updatePlaylistDetails(targetMeta.id, {
-          name: playlist.name,
-          description: playlist.description,
-          isPublic: playlist.visibility === 'public',
-          collaborative: targetMeta.collaborative,
-        });
-      }
-
-      const orderedUris = playlist.hydratedItems
-        .map(
-          (entry) =>
-            plan.resolvedLocalUris[entry.trackId] ??
-            matchedSpotifyByTrackId[entry.trackId]?.uri ??
-            entry.track.spotify?.uri ??
-            null,
-        )
-        .filter((uri): uri is string => Boolean(uri));
-
-      await spotifyService.replacePlaylistOrder(targetMeta.id, orderedUris);
-      const updatedRemote = await spotifyService.getPlaylistTracks(targetMeta.id);
-
-      const committed = await seiriApi.commitSpotifyPush({
+      const committed = await seiriApi.pushSpotifySync({
         localPlaylistId: playlist.id,
-        spotifyPlaylistId: targetMeta.id,
-        spotifyUri: targetMeta.uri,
-        spotifyName: playlist.name,
-        externalUrl: targetMeta.externalUrl,
-        canEdit: targetMeta.canEdit,
-        snapshotId: updatedRemote.snapshotId,
-        pushedTrackUris: orderedUris,
+        targetSpotifyPlaylistId:
+          targetPlaylistId === '__new__' ? null : targetPlaylistId,
       });
-
       await onSyncCompleted(committed.playlist);
       onClose();
     } catch (err) {
@@ -260,30 +139,15 @@ export function SpotifySyncModal({
 
   const handleExecutePull = async () => {
     if (!plan || !plan.spotifyPlaylistId || isExecuting) return;
-    const targetMeta = spotifyPlaylists.find(
-      (p) => p.id === plan.spotifyPlaylistId,
-    );
-    if (!targetMeta) return;
-
     setIsExecuting(true);
     setError(null);
     try {
-      const tracksToAdd = remoteTracks.filter((track) =>
-        selectedPullAddUris.has(track.uri),
-      );
-      const committed = await seiriApi.commitSpotifyPull({
+      const committed = await seiriApi.pullSpotifySync({
         localPlaylistId: playlist.id,
-        spotifyPlaylistId: targetMeta.id,
-        spotifyUri: targetMeta.uri,
-        spotifyName: targetMeta.name,
-        externalUrl: targetMeta.externalUrl,
-        canEdit: targetMeta.canEdit,
-        snapshotId: remoteSnapshotId,
-        addTracks: tracksToAdd,
+        spotifyPlaylistId: plan.spotifyPlaylistId,
+        addTrackUris: Array.from(selectedPullAddUris),
         removeEntryIds: Array.from(selectedPullRemoveEntryIds),
-        allRemoteTrackUris: remoteTracks.map((t) => t.uri),
       });
-
       await onSyncCompleted(committed.playlist);
       onClose();
     } catch (err) {
@@ -311,8 +175,7 @@ export function SpotifySyncModal({
               Sync with Spotify · {playlist.name}
             </h2>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Official <code className="font-mono">@spotify/web-api-ts-sdk</code>{' '}
-              · Local is source of truth
+              Official Spotify Web API · Local is source of truth
             </p>
           </div>
           <button

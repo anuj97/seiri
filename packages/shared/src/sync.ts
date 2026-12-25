@@ -19,6 +19,39 @@ export interface YouTubeAuthStatus {
   setupHint?: string;
 }
 
+export interface SpotifyAccountProfile {
+  id: string;
+  displayName: string;
+  email?: string;
+  imageUrl?: string | null;
+}
+
+export interface SpotifyAuthStatus {
+  configured: boolean;
+  connected: boolean;
+  expired: boolean;
+  user?: SpotifyAccountProfile | null;
+  redirectUri: string;
+}
+
+export interface TidalAuthStatus {
+  configured: boolean;
+  connected: boolean;
+  expired: boolean;
+  user?: TidalUserProfile | null;
+  redirectUri: string;
+}
+
+export interface HydratedTidalTrack extends RemoteTidalTrackSnapshot {
+  popularity: number;
+}
+
+export interface TidalResolveReviewItem {
+  track: CanonicalTrack;
+  candidates: TidalMatchCandidate[];
+  selectedCandidateId: string | null;
+}
+
 export interface YouTubePlaylistSummary {
   id: string;
   title: string;

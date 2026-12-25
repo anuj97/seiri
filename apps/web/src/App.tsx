@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { SpotifyApi } from '@spotify/web-api-ts-sdk';
 import {
   Cloud,
   Database,
@@ -25,34 +24,6 @@ import {
   type User as FirebaseAuthUser,
 } from './lib/firebase';
 import {
-  authenticateWithSdk,
-  consumeOAuthErrorFromUrl,
-  createSpotifySdk,
-  getOAuthCodeFromUrl,
-  hasCachedSpotifySession,
-  signOutSpotifySdk,
-} from './lib/spotifyClient';
-import {
-  getStoredClientId,
-  isValidSpotifyClientId,
-} from './lib/spotifyConfig';
-import {
-  consumeTidalOAuthErrorFromUrl,
-  createTidalApiClient,
-  finalizeTidalLoginOnce,
-  getTidalOAuthCallbackQuery,
-  hasCachedTidalSession,
-  signOutTidal,
-  startTidalLogin,
-} from './lib/tidalClient';
-import {
-  getStoredTidalClientId,
-  isValidTidalClientId,
-  parseTidalTrackId,
-} from './lib/tidalConfig';
-import type { HydratedTidalTrack } from './lib/tidalJsonApi';
-import { TidalPlaylistService } from './lib/tidalService';
-import {
   authorizeAppleMusic,
   getCachedAppleMusicSession,
   signOutAppleMusic,
@@ -62,7 +33,6 @@ import {
   AppleMusicPlaylistService,
   type HydratedAppleMusicTrack,
 } from './lib/appleMusicService';
-import { SpotifyPlaylistService } from './lib/playlistService';
 import {
   seiriApi,
   setAuthTokenProvider,
@@ -82,18 +52,18 @@ import type {
   CanonicalTrackInput,
   CreateLocalPlaylistInput,
   HydratedLocalPlaylist,
+  HydratedTidalTrack,
   LocalPlaylistSummary,
   PlaylistSummary,
   PublicPlaylistView as PublicPlaylistData,
   QuotaStatus,
-  RemoteSpotifyTrackSnapshot,
   SearchTrackResult,
+  SpotifyAuthStatus,
   SyncDirection,
   SyncProvider,
+  TidalAuthStatus,
   TidalPlaylistSummary,
-  TidalUserProfile,
   ToastMessage,
-  UserProfile,
   YouTubeAuthStatus,
   YouTubePlaylistSummary,
 } from './types/playlist';
@@ -130,20 +100,57 @@ function parsePublicShareIdFromLocation(): string | null {
   }
 }
 
-function consumeYouTubeCallbackParams(): {
-  connected: boolean;
-  error: string | null;
+function consumeProviderCallbackParams(): {
+  ytConnected: boolean;
+  ytError: string | null;
+  spotifyConnected: boolean;
+  spotifyError: string | null;
+  tidalConnected: boolean;
+  tidalError: string | null;
 } {
-  if (typeof window === 'undefined') return { connected: false, error: null };
+  if (typeof window === 'undefined') {
+    return {
+      ytConnected: false,
+      ytError: null,
+      spotifyConnected: false,
+      spotifyError: null,
+      tidalConnected: false,
+      tidalError: null,
+    };
+  }
   const url = new URL(window.location.href);
-  const connected = url.searchParams.get('yt_connected') === '1';
-  const error = url.searchParams.get('yt_error');
-  if (connected || error) {
+  const ytConnected = url.searchParams.get('yt_connected') === '1';
+  const ytError = url.searchParams.get('yt_error');
+  const spotifyConnected = url.searchParams.get('spotify_connected') === '1';
+  const spotifyError = url.searchParams.get('spotify_error');
+  const tidalConnected = url.searchParams.get('tidal_connected') === '1';
+  const tidalError = url.searchParams.get('tidal_error');
+
+  if (
+    ytConnected ||
+    ytError ||
+    spotifyConnected ||
+    spotifyError ||
+    tidalConnected ||
+    tidalError
+  ) {
     url.searchParams.delete('yt_connected');
     url.searchParams.delete('yt_error');
+    url.searchParams.delete('spotify_connected');
+    url.searchParams.delete('spotify_error');
+    url.searchParams.delete('tidal_connected');
+    url.searchParams.delete('tidal_error');
     window.history.replaceState({}, document.title, url.pathname + url.search);
   }
-  return { connected, error };
+
+  return {
+    ytConnected,
+    ytError,
+    spotifyConnected,
+    spotifyError,
+    tidalConnected,
+    tidalError,
+  };
 }
 
 function escapeCsvCell(value: string): string {
@@ -231,11 +238,10 @@ export function App() {
   const lastSelectedRef = useRef<string | null>(null);
   const loadReqIdRef = useRef(0);
 
-  // Spotify Connection State
-  const [spotifySdk, setSpotifySdk] = useState<SpotifyApi | null>(null);
-  const [spotifyService, setSpotifyService] =
-    useState<SpotifyPlaylistService | null>(null);
-  const [spotifyUser, setSpotifyUser] = useState<UserProfile | null>(null);
+  // Spotify Official API Connection State (backend OAuth)
+  const [spotifyAuth, setSpotifyAuth] = useState<SpotifyAuthStatus | null>(
+    null,
+  );
   const [isConnectingSpotify, setIsConnectingSpotify] = useState(false);
   const [remoteSpotifyPlaylists, setRemoteSpotifyPlaylists] = useState<
     PlaylistSummary[]
@@ -251,11 +257,8 @@ export function App() {
     YouTubePlaylistSummary[]
   >([]);
 
-  // TIDAL Connection State
-  const [tidalService, setTidalService] = useState<TidalPlaylistService | null>(
-    null,
-  );
-  const [tidalUser, setTidalUser] = useState<TidalUserProfile | null>(null);
+  // TIDAL Official API Connection State (backend OAuth)
+  const [tidalAuth, setTidalAuth] = useState<TidalAuthStatus | null>(null);
   const [isConnectingTidal, setIsConnectingTidal] = useState(false);
   const [remoteTidalPlaylists, setRemoteTidalPlaylists] = useState<
     TidalPlaylistSummary[]
@@ -402,6 +405,8 @@ export function App() {
       setSelectedPlaylistId(null);
       setActivePlaylist(null);
       setYoutubeAuth(null);
+      setSpotifyAuth(null);
+      setTidalAuth(null);
       setQuotaStatus(null);
       pushToast('info', 'Signed out');
     } catch (err) {
@@ -505,16 +510,16 @@ export function App() {
   );
 
   const refreshYouTubeStatus = useCallback(async () => {
-    try {
-      const [status, quota] = await Promise.all([
-        seiriApi.getYouTubeAuthStatus(),
-        seiriApi.getQuotaStatus(),
-      ]);
-      setYoutubeAuth(status);
-      setQuotaStatus(quota);
-    } catch {
-      // API server may not be started yet or user is signed out
-    }
+    const [ytStatus, quota, spStatus, tdStatus] = await Promise.allSettled([
+      seiriApi.getYouTubeAuthStatus(),
+      seiriApi.getQuotaStatus(),
+      seiriApi.getSpotifyAuthStatus(),
+      seiriApi.getTidalAuthStatus(),
+    ]);
+    if (ytStatus.status === 'fulfilled') setYoutubeAuth(ytStatus.value);
+    if (quota.status === 'fulfilled') setQuotaStatus(quota.value);
+    if (spStatus.status === 'fulfilled') setSpotifyAuth(spStatus.value);
+    if (tdStatus.status === 'fulfilled') setTidalAuth(tdStatus.value);
   }, []);
 
   // Track Firebase Auth session, complete email login links, & fetch server auth config
@@ -635,121 +640,40 @@ export function App() {
     refreshYouTubeStatus,
   ]);
 
-  // Bootstrap Spotify & YouTube OAuth callbacks on mount
+  // Bootstrap backend OAuth callbacks (YouTube, Spotify, TIDAL) & Apple Music MusicKit on mount
   useEffect(() => {
     let active = true;
 
-    const ytCallback = consumeYouTubeCallbackParams();
-    if (ytCallback.connected) {
+    const cb = consumeProviderCallbackParams();
+    if (cb.ytConnected) {
       pushToast('success', 'YouTube connected', 'Ready to import and sync playlists.');
-    } else if (ytCallback.error) {
-      pushToast('error', 'YouTube sign-in failed', ytCallback.error);
+    } else if (cb.ytError) {
+      pushToast('error', 'YouTube sign-in failed', cb.ytError);
     }
 
-    async function bootstrapSpotify() {
-      const oauthError = consumeOAuthErrorFromUrl();
-      if (oauthError) {
-        if (active) {
-          pushToast(
-            'error',
-            'Spotify sign-in failed',
-            oauthError === 'access_denied'
-              ? 'Spotify authorization was cancelled.'
-              : oauthError,
-          );
-        }
-        return;
-      }
-
-      const clientId = getStoredClientId();
-      if (!clientId) return;
-
-      const sdk = createSpotifySdk(clientId);
-      const oauthCode = getOAuthCodeFromUrl();
-      const hasSession = await hasCachedSpotifySession(sdk);
-      if (!oauthCode && !hasSession) return;
-
-      try {
-        const authResult = await authenticateWithSdk(
-          sdk,
-          oauthCode ? `code:${oauthCode}` : 'cached-session',
-        );
-        if (!active || !authResult.authenticated) return;
-
-        const service = new SpotifyPlaylistService(sdk);
-        const profile = await service.getCurrentUser();
-        if (!active) return;
-
-        setSpotifySdk(sdk);
-        setSpotifyService(service);
-        setSpotifyUser(profile);
-      } catch (err) {
-        if (!active) return;
-        signOutSpotifySdk(sdk);
-        if (oauthCode) {
-          pushToast(
-            'error',
-            'Spotify sign-in failed',
-            err instanceof Error ? err.message : 'Spotify session expired.',
-          );
-        }
-      }
+    if (cb.spotifyConnected) {
+      pushToast('success', 'Spotify connected', 'Ready to import and sync playlists.');
+    } else if (cb.spotifyError) {
+      pushToast(
+        'error',
+        'Spotify sign-in failed',
+        cb.spotifyError === 'access_denied'
+          ? 'Spotify authorization was cancelled.'
+          : cb.spotifyError,
+      );
     }
 
-    void bootstrapSpotify();
-
-    async function bootstrapTidal() {
-      const oauthError = consumeTidalOAuthErrorFromUrl();
-      if (oauthError) {
-        if (active) {
-          pushToast(
-            'error',
-            'TIDAL sign-in failed',
-            oauthError === 'access_denied'
-              ? 'TIDAL authorization was cancelled.'
-              : oauthError,
-          );
-        }
-        return;
-      }
-
-      const clientId = getStoredTidalClientId();
-      if (!clientId) return;
-
-      const callbackQuery = getTidalOAuthCallbackQuery();
-      try {
-        if (callbackQuery) {
-          await finalizeTidalLoginOnce(clientId, callbackQuery);
-        } else {
-          const hasSession = await hasCachedTidalSession(clientId);
-          if (!hasSession) return;
-        }
-
-        const service = new TidalPlaylistService(createTidalApiClient());
-        const profile = await service.getCurrentUser();
-        if (!active) return;
-
-        setTidalService(service);
-        setTidalUser(profile);
-        if (callbackQuery) {
-          pushToast(
-            'success',
-            'TIDAL connected',
-            `Signed in as ${profile.username} (${profile.countryCode}).`,
-          );
-        }
-      } catch (err) {
-        if (!active) return;
-        signOutTidal();
-        const message =
-          err instanceof Error ? err.message : 'TIDAL session expired.';
-        if (callbackQuery) {
-          pushToast('error', 'TIDAL sign-in failed', message);
-        }
-      }
+    if (cb.tidalConnected) {
+      pushToast('success', 'TIDAL connected', 'Ready to import and sync playlists.');
+    } else if (cb.tidalError) {
+      pushToast(
+        'error',
+        'TIDAL sign-in failed',
+        cb.tidalError === 'access_denied'
+          ? 'TIDAL authorization was cancelled.'
+          : cb.tidalError,
+      );
     }
-
-    void bootstrapTidal();
 
     async function bootstrapAppleMusic() {
       if (typeof window === 'undefined') return;
@@ -774,7 +698,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [refreshLocalLibrary, refreshYouTubeStatus, pushToast]);
+  }, [pushToast]);
 
   useEffect(() => {
     if (!selectedPlaylistId) {
@@ -788,46 +712,44 @@ export function App() {
 
   const handleConnectSpotify = async () => {
     if (isConnectingSpotify) return;
-    const clientId = getStoredClientId();
-    if (!isValidSpotifyClientId(clientId)) {
-      pushToast(
-        'info',
-        'Spotify isn’t connected yet',
-        'Spotify integration is not configured on this Seiri instance yet.',
-      );
-      return;
-    }
-
     setIsConnectingSpotify(true);
     try {
-      const sdk = createSpotifySdk(clientId);
-      const result = await authenticateWithSdk(sdk, 'manual-connect');
-      if (result.authenticated) {
-        const service = new SpotifyPlaylistService(sdk);
-        const profile = await service.getCurrentUser();
-        setSpotifySdk(sdk);
-        setSpotifyService(service);
-        setSpotifyUser(profile);
-        pushToast('success', 'Spotify connected', `Signed in as ${profile.display_name}.`);
+      const status = spotifyAuth ?? (await seiriApi.getSpotifyAuthStatus());
+      setSpotifyAuth(status);
+      if (!status.configured) {
+        pushToast(
+          'info',
+          'Spotify isn’t connected yet',
+          'Spotify isn’t configured on this Seiri instance yet.',
+        );
+        setIsConnectingSpotify(false);
+        return;
       }
+      const { url } = await seiriApi.getSpotifyAuthUrl();
+      window.location.href = url;
     } catch (err) {
       pushToast(
         'error',
         'Spotify connection failed',
         err instanceof Error ? err.message : 'Spotify authorization failed.',
       );
-    } finally {
       setIsConnectingSpotify(false);
     }
   };
 
-  const handleDisconnectSpotify = () => {
-    if (spotifySdk) signOutSpotifySdk(spotifySdk);
-    setSpotifySdk(null);
-    setSpotifyService(null);
-    setSpotifyUser(null);
-    setRemoteSpotifyPlaylists([]);
-    pushToast('info', 'Spotify disconnected', 'Your local playlists remain intact.');
+  const handleDisconnectSpotify = async () => {
+    try {
+      await seiriApi.disconnectSpotify();
+      setRemoteSpotifyPlaylists([]);
+      await refreshYouTubeStatus();
+      pushToast('info', 'Spotify disconnected', 'Your local playlists remain intact.');
+    } catch (err) {
+      pushToast(
+        'error',
+        'Disconnect failed',
+        err instanceof Error ? err.message : undefined,
+      );
+    }
   };
 
   const handleConnectYouTube = async () => {
@@ -862,20 +784,21 @@ export function App() {
 
   const handleConnectTidal = async () => {
     if (isConnectingTidal) return;
-    const clientId = getStoredTidalClientId();
-    if (!isValidTidalClientId(clientId)) {
-      pushToast(
-        'info',
-        'TIDAL isn’t connected yet',
-        'TIDAL integration is not configured on this Seiri instance yet.',
-      );
-      return;
-    }
-
     setIsConnectingTidal(true);
     try {
-      const authUrl = await startTidalLogin(clientId);
-      window.location.href = authUrl;
+      const status = tidalAuth ?? (await seiriApi.getTidalAuthStatus());
+      setTidalAuth(status);
+      if (!status.configured) {
+        pushToast(
+          'info',
+          'TIDAL isn’t connected yet',
+          'TIDAL isn’t configured on this Seiri instance yet.',
+        );
+        setIsConnectingTidal(false);
+        return;
+      }
+      const { url } = await seiriApi.getTidalAuthUrl();
+      window.location.href = url;
     } catch (err) {
       pushToast(
         'error',
@@ -886,16 +809,23 @@ export function App() {
     }
   };
 
-  const handleDisconnectTidal = () => {
-    signOutTidal();
-    setTidalService(null);
-    setTidalUser(null);
-    setRemoteTidalPlaylists([]);
-    pushToast(
-      'info',
-      'TIDAL disconnected',
-      'Your local playlists remain intact.',
-    );
+  const handleDisconnectTidal = async () => {
+    try {
+      await seiriApi.disconnectTidal();
+      setRemoteTidalPlaylists([]);
+      await refreshYouTubeStatus();
+      pushToast(
+        'info',
+        'TIDAL disconnected',
+        'Your local playlists remain intact.',
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Disconnect failed',
+        err instanceof Error ? err.message : undefined,
+      );
+    }
   };
 
   const handleConnectAppleMusic = async () => {
@@ -960,15 +890,15 @@ export function App() {
   // ---- Import Modals ----
 
   const openImportSpotify = async () => {
-    if (!spotifyService) {
+    if (!spotifyAuth?.connected) {
       await handleConnectSpotify();
       return;
     }
     setImportModal('spotify');
     setIsLoadingRemoteList(true);
     try {
-      const list = await spotifyService.getAllPlaylists();
-      setRemoteSpotifyPlaylists(list);
+      const res = await seiriApi.listSpotifyPlaylists();
+      setRemoteSpotifyPlaylists(res.playlists);
     } catch (err) {
       const formatted = formatSpotifyError(err);
       pushToast('error', formatted.title, formatted.detail);
@@ -1000,15 +930,15 @@ export function App() {
   };
 
   const openImportTidal = async () => {
-    if (!tidalService || !tidalUser) {
+    if (!tidalAuth?.connected) {
       await handleConnectTidal();
       return;
     }
     setImportModal('tidal');
     setIsLoadingRemoteList(true);
     try {
-      const list = await tidalService.getAllPlaylists(tidalUser.countryCode);
-      setRemoteTidalPlaylists(list);
+      const res = await seiriApi.listTidalPlaylists();
+      setRemoteTidalPlaylists(res.playlists);
     } catch (err) {
       pushToast(
         'error',
@@ -1045,27 +975,9 @@ export function App() {
     pl: PlaylistSummary,
     linkToActiveLocal: boolean,
   ) => {
-    if (!spotifyService) return;
+    if (!spotifyAuth?.connected) return;
     setImportingId(pl.id);
     try {
-      const tracksRes = await spotifyService.getPlaylistTracks(pl.id);
-      const snapshots: RemoteSpotifyTrackSnapshot[] = tracksRes.items
-        .filter((item) => !item.isLocal)
-        .map((item) => ({
-          uri: item.uri,
-          id: item.id,
-          title: item.name,
-          artists: item.artists,
-          album: item.albumName,
-          durationMs: item.durationMs,
-          artworkUrl: item.albumImage,
-          explicit: item.explicit,
-          isrc: item.isrc ?? null,
-          releaseDate: item.releaseDate,
-          addedAt: item.addedAt,
-          externalUrl: item.externalUrl,
-        }));
-
       const res = await seiriApi.importSpotifyPlaylist({
         spotifyPlaylistId: pl.id,
         uri: pl.uri,
@@ -1073,10 +985,9 @@ export function App() {
         description: pl.description,
         isPublic: pl.public,
         canEdit: pl.canEdit,
-        snapshotId: tracksRes.snapshotId || pl.snapshotId,
+        snapshotId: pl.snapshotId,
         coverImageUrl: pl.images[0]?.url ?? null,
         externalUrl: pl.externalUrl,
-        tracks: snapshots,
         linkToLocalPlaylistId:
           linkToActiveLocal && activePlaylist ? activePlaylist.id : undefined,
       });
@@ -1135,14 +1046,9 @@ export function App() {
     tdPl: TidalPlaylistSummary,
     linkToActiveLocal: boolean,
   ) => {
-    if (!tidalService || !tidalUser) return;
+    if (!tidalAuth?.connected) return;
     setImportingId(tdPl.id);
     try {
-      const tracks = await tidalService.getPlaylistTracks(
-        tdPl.id,
-        tidalUser.countryCode,
-      );
-
       const res = await seiriApi.importTidalPlaylist({
         tidalPlaylistId: tdPl.id,
         name: tdPl.name,
@@ -1151,7 +1057,6 @@ export function App() {
         lastModifiedAt: tdPl.lastModifiedAt,
         coverImageUrl: tdPl.coverImageUrl,
         externalUrl: tdPl.externalUrl,
-        tracks,
         linkToLocalPlaylistId:
           linkToActiveLocal && activePlaylist ? activePlaylist.id : undefined,
       });
@@ -1229,13 +1134,13 @@ export function App() {
   // ---- Open Sync Modals ----
 
   const handleOpenSpotifySync = async (direction: SyncDirection) => {
-    if (!spotifyService || !spotifyUser) {
+    if (!spotifyAuth?.connected) {
       await handleConnectSpotify();
       return;
     }
     try {
-      const list = await spotifyService.getAllPlaylists();
-      setRemoteSpotifyPlaylists(list);
+      const res = await seiriApi.listSpotifyPlaylists();
+      setRemoteSpotifyPlaylists(res.playlists);
       setSpotifySyncModal({ open: true, direction });
     } catch (err) {
       const formatted = formatSpotifyError(err);
@@ -1263,13 +1168,13 @@ export function App() {
   };
 
   const handleOpenTidalSync = async (direction: SyncDirection) => {
-    if (!tidalService || !tidalUser) {
+    if (!tidalAuth?.connected) {
       await handleConnectTidal();
       return;
     }
     try {
-      const list = await tidalService.getAllPlaylists(tidalUser.countryCode);
-      setRemoteTidalPlaylists(list);
+      const res = await seiriApi.listTidalPlaylists();
+      setRemoteTidalPlaylists(res.playlists);
       setTidalSyncModal({ open: true, direction });
     } catch (err) {
       pushToast(
@@ -1700,32 +1605,9 @@ export function App() {
   };
 
   const handlePinTidalByUrlOrId = async (trackId: string, urlOrId: string) => {
-    const parsedId = parseTidalTrackId(urlOrId);
-    if (!parsedId) {
-      throw new Error(
-        'Invalid TIDAL track URL or ID (expected https://listen.tidal.com/track/<id> or numeric ID).',
-      );
-    }
-
-    let hydrated: HydratedTidalTrack | undefined;
-    if (tidalService && tidalUser) {
-      const fetched = await tidalService.getTracksByIds(
-        [parsedId],
-        tidalUser.countryCode,
-      );
-      hydrated = fetched.get(parsedId);
-    }
-
     const updatedTrack = await seiriApi.pinTidalToTrack({
       trackId,
-      id: parsedId,
-      title: hydrated?.title,
-      artists: hydrated?.artists,
-      album: hydrated?.album,
-      durationMs: hydrated?.durationMs,
-      isrc: hydrated?.isrc,
-      artworkUrl: hydrated?.artworkUrl,
-      externalUrl: hydrated?.externalUrl,
+      urlOrId,
       matchedBy: 'manual',
       confidence: 1,
     });
@@ -1950,9 +1832,9 @@ export function App() {
         isSigningIn={isSigningIn}
         onSignIn={focusEmailSignIn}
         onSignOut={() => void handleFirebaseSignOut()}
-        spotifyUser={spotifyUser}
+        spotifyAuth={spotifyAuth}
         youtubeAuth={youtubeAuth}
-        tidalUser={tidalUser}
+        tidalAuth={tidalAuth}
         appleMusicUser={appleMusicUser}
         quotaStatus={quotaStatus}
         isRefreshing={isLoadingLibrary || isLoadingActive}
@@ -1963,13 +1845,13 @@ export function App() {
           void refreshYouTubeStatus();
         }}
         onOpenConnectSpotify={() => void handleConnectSpotify()}
-        onDisconnectSpotify={handleDisconnectSpotify}
+        onDisconnectSpotify={() => void handleDisconnectSpotify()}
         onOpenConnectYouTube={() => {
           runWhenSignedIn(() => setConnectModal('youtube'));
         }}
         onDisconnectYouTube={() => void handleDisconnectYouTube()}
         onOpenConnectTidal={() => void handleConnectTidal()}
-        onDisconnectTidal={handleDisconnectTidal}
+        onDisconnectTidal={() => void handleDisconnectTidal()}
         onOpenConnectAppleMusic={() => void handleConnectAppleMusic()}
         onDisconnectAppleMusic={() => void handleDisconnectAppleMusic()}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
@@ -2189,8 +2071,8 @@ export function App() {
           <AddTracksDrawer
             open={addTracksOpen}
             playlistName={activePlaylist.name}
-            spotifyConnected={Boolean(spotifyService)}
-            tidalConnected={Boolean(tidalService)}
+            spotifyConnected={Boolean(spotifyAuth?.connected)}
+            tidalConnected={Boolean(tidalAuth?.connected)}
             appleMusicConnected={Boolean(appleMusicService)}
             appleMusicStorefront={appleMusicUser?.storefront ?? 'us'}
             onClose={() => setAddTracksOpen(false)}
@@ -2207,13 +2089,13 @@ export function App() {
               void handleConnectAppleMusic();
             }}
             onSearchSpotify={
-              spotifyService
-                ? (q, offset) => spotifyService.searchTracks(q, offset)
+              spotifyAuth?.connected
+                ? (q, offset) => seiriApi.searchSpotifyTracks(q, offset)
                 : undefined
             }
             onSearchTidal={
-              tidalService && tidalUser
-                ? (q) => tidalService.searchTracks(q, tidalUser.countryCode)
+              tidalAuth?.connected
+                ? (q) => seiriApi.searchTidalTracks(q).then((res) => res.items)
                 : undefined
             }
             onSearchAppleMusic={
@@ -2277,13 +2159,11 @@ export function App() {
             }}
           />
 
-          {spotifyService && spotifyUser && (
+          {spotifyAuth?.connected && (
             <SpotifySyncModal
               open={spotifySyncModal.open}
               initialDirection={spotifySyncModal.direction}
               playlist={activePlaylist}
-              spotifyService={spotifyService}
-              spotifyUser={spotifyUser}
               spotifyPlaylists={remoteSpotifyPlaylists}
               onClose={() =>
                 setSpotifySyncModal((prev) => ({ ...prev, open: false }))
@@ -2296,13 +2176,12 @@ export function App() {
             />
           )}
 
-          {tidalService && tidalUser && (
+          {tidalAuth?.connected && tidalAuth.user && (
             <TidalSyncModal
               open={tidalSyncModal.open}
               initialDirection={tidalSyncModal.direction}
               playlist={activePlaylist}
-              tidalService={tidalService}
-              tidalUser={tidalUser}
+              tidalUser={tidalAuth.user}
               tidalPlaylists={remoteTidalPlaylists}
               onClose={() =>
                 setTidalSyncModal((prev) => ({ ...prev, open: false }))
@@ -2355,22 +2234,22 @@ export function App() {
 
       <PinTrackBindingModal
         track={pinTrackTarget}
-        spotifyConnected={Boolean(spotifyService)}
+        spotifyConnected={Boolean(spotifyAuth?.connected)}
         youtubeConnected={Boolean(youtubeAuth?.connected)}
-        tidalConnected={Boolean(tidalService)}
+        tidalConnected={Boolean(tidalAuth?.connected)}
         appleMusicConnected={Boolean(appleMusicService)}
         onClose={() => setPinTrackTarget(null)}
         onPinYouTube={handlePinYouTubeBinding}
         onSearchSpotify={
-          spotifyService
-            ? (q) => spotifyService.searchTracks(q, 0)
+          spotifyAuth?.connected
+            ? (q) => seiriApi.searchSpotifyTracks(q, 0)
             : undefined
         }
         onPinSpotify={handlePinSpotifyBinding}
         onPinTidalByUrlOrId={handlePinTidalByUrlOrId}
         onSearchTidal={
-          tidalService && tidalUser
-            ? (q) => tidalService.searchTracks(q, tidalUser.countryCode)
+          tidalAuth?.connected
+            ? (q) => seiriApi.searchTidalTracks(q).then((res) => res.items)
             : undefined
         }
         onPinTidalTrack={handlePinTidalMatch}
