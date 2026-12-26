@@ -79,7 +79,6 @@ import { DedupeModal } from './components/DedupeModal';
 import { TransferTracksModal } from './components/TransferTracksModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { ToastStack } from './components/ToastStack';
-import { ProviderConnectModal } from './components/ProviderConnectModal';
 import { ImportPlaylistsModal } from './components/ImportPlaylistsModal';
 import { YouTubeSyncModal } from './components/YouTubeSyncModal';
 import { SpotifySyncModal } from './components/SpotifySyncModal';
@@ -276,7 +275,6 @@ export function App() {
 
   // Modals & Drawers
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [connectModal, setConnectModal] = useState<'youtube' | null>(null);
   const [importModal, setImportModal] = useState<SyncProvider | null>(null);
   const [isLoadingRemoteList, setIsLoadingRemoteList] = useState(false);
   const [importingId, setImportingId] = useState<string | null>(null);
@@ -753,8 +751,20 @@ export function App() {
   };
 
   const handleConnectYouTube = async () => {
+    if (isConnectingYouTube) return;
     setIsConnectingYouTube(true);
     try {
+      const status = youtubeAuth ?? (await seiriApi.getYouTubeAuthStatus());
+      setYoutubeAuth(status);
+      if (!status.configured) {
+        pushToast(
+          'info',
+          'YouTube isn’t connected yet',
+          'YouTube isn’t configured on this Seiri instance yet.',
+        );
+        setIsConnectingYouTube(false);
+        return;
+      }
       const { url } = await seiriApi.getYouTubeAuthUrl();
       window.location.href = url;
     } catch (err) {
@@ -909,7 +919,7 @@ export function App() {
 
   const openImportYouTube = async () => {
     if (!youtubeAuth?.connected) {
-      setConnectModal('youtube');
+      await handleConnectYouTube();
       return;
     }
     setImportModal('youtube');
@@ -1150,7 +1160,7 @@ export function App() {
 
   const handleOpenYouTubeSync = async (direction: SyncDirection) => {
     if (!youtubeAuth?.connected) {
-      setConnectModal('youtube');
+      await handleConnectYouTube();
       return;
     }
     try {
@@ -1847,7 +1857,7 @@ export function App() {
         onOpenConnectSpotify={() => void handleConnectSpotify()}
         onDisconnectSpotify={() => void handleDisconnectSpotify()}
         onOpenConnectYouTube={() => {
-          runWhenSignedIn(() => setConnectModal('youtube'));
+          runWhenSignedIn(() => void handleConnectYouTube());
         }}
         onDisconnectYouTube={() => void handleDisconnectYouTube()}
         onOpenConnectTidal={() => void handleConnectTidal()}
@@ -2041,15 +2051,6 @@ export function App() {
       </div>
 
       {/* Modals & Drawers */}
-      <ProviderConnectModal
-        open={connectModal}
-        youtubeAuth={youtubeAuth}
-        isConnectingYouTube={isConnectingYouTube}
-        onClose={() => setConnectModal(null)}
-        onConnectYouTube={() => void handleConnectYouTube()}
-        onRefreshYouTubeStatus={() => void refreshYouTubeStatus()}
-      />
-
       <ImportPlaylistsModal
         open={importModal}
         activeLocalPlaylistName={activePlaylist?.name ?? null}

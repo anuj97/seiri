@@ -194,17 +194,14 @@ describe('Seiri Local-First App UI', () => {
     fireEvent.click(screen.getByLabelText('Close services sheet'));
     expect(screen.queryByText('Connected Music Services')).toBeNull();
 
-    // 2. Open Connect YouTube modal and verify official OAuth callback URI
+    // 2. Clicking Connect YouTube, Spotify, TIDAL, or Apple Music never opens developer setup popups
     fireEvent.click(screen.getByText('Connect YouTube'));
     expect(
-      await screen.findByText('Connect YouTube (Official Data API v3)'),
-    ).toBeTruthy();
+      screen.queryByText('Connect YouTube (Official Data API v3)'),
+    ).toBeNull();
     expect(
-      screen.getByText('https://127.0.0.1:5173/api/youtube/auth/callback'),
+      await screen.findByText(/YouTube isn’t configured on this Seiri instance/i),
     ).toBeTruthy();
-    fireEvent.click(screen.getByLabelText('Close YouTube connect modal'));
-
-    // 2b. Clicking Connect Spotify, TIDAL, or Apple Music never opens developer SDK setup popups
     fireEvent.click(screen.getByText('Connect Spotify'));
     expect(screen.queryByText('Connect Spotify (Official SDK)')).toBeNull();
     fireEvent.click(screen.getByText('Connect TIDAL'));
